@@ -31,9 +31,11 @@ import {
   type IModelConfig,
   MIDSCENE_LANGFUSE_DEBUG,
   MIDSCENE_LANGSMITH_DEBUG,
+  MIDSCENE_MODEL_FORCE_STREAM,
   type TModelFamily,
   globalConfigManager,
 } from '@midscene/shared/env';
+import { getBasicEnvValue } from '@midscene/shared/env/basic';
 
 import { getDebug } from '@midscene/shared/logger';
 import { assert, ifInBrowser } from '@midscene/shared/utils';
@@ -384,7 +386,12 @@ export async function callAI(
 
   const startTime = Date.now();
 
-  const isStreaming = options?.stream && options?.onChunk;
+  const forceStream = /^(?:true|1)$/i.test(
+    getBasicEnvValue(MIDSCENE_MODEL_FORCE_STREAM)?.trim() ?? '',
+  );
+  const isStreaming = Boolean(
+    forceStream || (options?.stream && options.onChunk),
+  );
   const chatCompletionInput = {
     intent: modelConfig.intent,
     userConfig: {
@@ -559,7 +566,7 @@ export async function callAI(
               isComplete: false,
               usage: undefined,
             };
-            options.onChunk!(chunkData);
+            options?.onChunk?.(chunkData);
           }
 
           // Check if stream is complete
@@ -599,7 +606,7 @@ export async function callAI(
               isComplete: true,
               usage: finalUsage,
             };
-            options.onChunk!(finalChunk);
+            options?.onChunk?.(finalChunk);
             break;
           }
         }

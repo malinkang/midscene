@@ -202,6 +202,18 @@ MIDSCENE_MODEL_NAME="gpt-5.5" # Recommended: gpt-5.5 or gpt-5.4
 MIDSCENE_MODEL_FAMILY="gpt-5"
 ```
 
+Some OpenAI-compatible gateways accept only streamed chat completions. If the
+provider rejects non-streaming requests, set the following process-level
+option before starting Midscene:
+
+```bash
+MIDSCENE_MODEL_FORCE_STREAM="true"
+```
+
+Midscene will consume and aggregate the streamed response even when the
+caller does not request incremental chunks. Leave this option unset for
+providers that support normal non-streaming responses.
+
 :::warning GPT-5 notes
 
 - For UI localization with GPT, Midscene currently supports `gpt-5.4` and `gpt-5.5`. To get the best localization quality, image requests need `"detail": "original"`. According to OpenAI, this option is available on `gpt-5.4` and future models, while smaller GPT-5 variants such as `gpt-5.4-mini` and `gpt-5.4-nano`, as well as older models, do not support `original` and will fail if you send it. See the [Images and Vision guide](https://developers.openai.com/api/docs/guides/images-vision) and the [Computer use guide](https://developers.openai.com/api/docs/guides/tools-computer-use).
