@@ -305,7 +305,7 @@ reportHTML  当前执行的可独立打开 HTML 字符串
 requestId   任务 id
 ```
 
-Server 使用 inline screenshot 生成 response，便于前端直接展示，不依赖 Server 本地报告目录。Agent 自身仍会按配置把正式报告写入 `.midscene_run/report`。
+Server 使用 inline screenshot 生成 response，便于前端直接展示，不依赖 Server 本地报告目录。Agent 自身仍会按配置把正式报告写入 `midscene_run/report`。
 
 完整报告生成见 [`report-generation-pipeline.md`](../../core/docs/report-generation-pipeline.md)。
 

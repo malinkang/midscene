@@ -172,8 +172,8 @@ ExecutionDump {
 
 | `outputFormat` | 报告路径 | 截图模式 |
 | --- | --- | --- |
-| `single-html` 或未指定 | `.midscene_run/report/<name>.html` | `inline` |
-| `html-and-external-assets` | `.midscene_run/report/<name>/index.html` | `directory` |
+| `single-html` 或未指定 | `midscene_run/report/<name>.html` | `inline` |
+| `html-and-external-assets` | `midscene_run/report/<name>/index.html` | `directory` |
 
 `generateReport=false` 时返回 `nullReportGenerator`。`generateReport=false` 与 `persistExecutionDump=true` 不能同时使用，因为 execution dump 的截图引用依赖报告持久化流程。
 
@@ -349,7 +349,7 @@ flowchart LR
     Dump --> MemoryHTML["reportHTMLContent(dump)"]
     Agent --> FileGenerator["ReportGenerator 增量落盘"]
     MemoryHTML --> Response["HTTP response.reportHTML"]
-    FileGenerator --> RunDir[".midscene_run/report"]
+    FileGenerator --> RunDir["midscene_run/report"]
 ```
 
 [`Agent.reportHTMLString()`](../src/agent/agent.ts#L624) 调用 `reportHTMLContent()`，把当前 dump 和模板在内存中组合成独立 HTML。Playground 使用 `inlineScreenshots=true`，所以 response 不依赖 Server 文件系统路径。
