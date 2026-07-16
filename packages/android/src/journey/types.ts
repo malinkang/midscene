@@ -1,20 +1,13 @@
 import { z } from 'zod';
 
-export const JOURNEY_SCHEMA_VERSION = 1;
-export const JOURNEY_COMPILER_VERSION = '1.1.0';
+export const JOURNEY_SCHEMA_VERSION = 2;
 export const JOURNEY_REDACTED_VALUE = '[REDACTED]';
 export const JOURNEY_REDACTED_INSTRUCTION = '[REDACTED SENSITIVE STEP]';
+
 const SafeArtifactIdSchema = z
   .string()
   .min(1)
   .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/, 'must be a safe artifact id');
-
-export const JourneyEngineSchema = z.enum([
-  'midscene',
-  'android-cli',
-  'hybrid',
-]);
-export type JourneyEngine = z.infer<typeof JourneyEngineSchema>;
 
 export const JourneyStepStatusSchema = z.enum(['PASSED', 'FAILED', 'SKIPPED']);
 export type JourneyStepStatus = z.infer<typeof JourneyStepStatusSchema>;
@@ -27,7 +20,6 @@ export const JourneyStepKindSchema = z.enum([
   'swipe',
   'assert',
   'wait',
-  'midscene',
 ]);
 export type JourneyStepKind = z.infer<typeof JourneyStepKindSchema>;
 
@@ -36,25 +28,73 @@ export const JourneySelectorStrategySchema = z.enum([
   'contentDescription',
   'text',
   'textContains',
+  'textRegex',
   'className',
 ]);
 
-const JourneySelectorAlternativeSchema = z.object({
+const JourneySelectorAlternativeBaseSchema = z.object({
   strategy: JourneySelectorStrategySchema,
   value: z.string().min(1),
   ordinal: z.number().int().nonnegative().optional(),
 });
 
-export const JourneySelectorSchema = JourneySelectorAlternativeSchema.extend({
-  alternatives: z.array(JourneySelectorAlternativeSchema).optional(),
-});
+function validateTextRegex(
+  selector: z.infer<typeof JourneySelectorAlternativeBaseSchema>,
+  ctx: z.RefinementCtx,
+) {
+  if (selector.strategy !== 'textRegex') return;
+  try {
+    new RegExp(selector.value, 'i');
+  } catch (error) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['value'],
+      message: `invalid textRegex: ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
+}
+
+const JourneySelectorAlternativeSchema =
+  JourneySelectorAlternativeBaseSchema.superRefine(validateTextRegex);
+
+export const JourneySelectorSchema =
+  JourneySelectorAlternativeBaseSchema.extend({
+    alternatives: z.array(JourneySelectorAlternativeSchema).optional(),
+  }).superRefine(validateTextRegex);
 export type JourneySelector = z.infer<typeof JourneySelectorSchema>;
 
-export const JourneyAssertionSchema = z.object({
-  mode: z.enum(['appAlive', 'visibleAny', 'visibleAll', 'notVisible']),
-  values: z.array(z.string().min(1)).optional(),
-  selector: JourneySelectorSchema.optional(),
-});
+export const JourneyAssertionSchema = z
+  .object({
+    mode: z.enum([
+      'appAlive',
+      'visibleAny',
+      'visibleAll',
+      'notVisible',
+      'withinScreen',
+    ]),
+    values: z.array(z.string().min(1)).optional(),
+    selector: JourneySelectorSchema.optional(),
+  })
+  .superRefine((assertion, ctx) => {
+    if (
+      ['visibleAny', 'visibleAll', 'notVisible'].includes(assertion.mode) &&
+      !assertion.selector &&
+      !assertion.values?.length
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['values'],
+        message: `${assertion.mode} assertions require selector or values`,
+      });
+    }
+    if (assertion.mode === 'withinScreen' && !assertion.selector) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['selector'],
+        message: 'withinScreen assertions require a selector',
+      });
+    }
+  });
 export type JourneyAssertion = z.infer<typeof JourneyAssertionSchema>;
 
 export const JourneyStepSchema = z
@@ -69,6 +109,7 @@ export const JourneyStepSchema = z
     swipeDirection: z.enum(['up', 'down', 'left', 'right']).optional(),
     durationMs: z.number().int().positive().optional(),
     timeoutMs: z.number().int().positive().default(15_000),
+    optional: z.boolean().default(false),
     destructive: z.boolean().default(false),
     sensitive: z.boolean().default(false),
     evidence: z.boolean().default(false),
@@ -92,21 +133,28 @@ export const JourneyStepSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['selector'],
-        message: 'input steps require a selector and value',
+        message: 'input steps require a selector and input value',
       });
     }
     if (step.kind === 'press' && !step.pressKey) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['pressKey'],
-        message: 'press steps require pressKey',
+        message: 'press steps require a key',
       });
     }
     if (step.kind === 'swipe' && !step.swipeDirection) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['swipeDirection'],
-        message: 'swipe steps require swipeDirection',
+        message: 'swipe steps require a direction',
+      });
+    }
+    if (step.kind === 'wait' && !step.durationMs) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['durationMs'],
+        message: 'wait steps require durationMs',
       });
     }
   });
@@ -121,29 +169,35 @@ export function redactJourneyStep(step: JourneyStep): JourneyStep {
   };
 }
 
-export const JourneySourceSchema = z.object({
-  path: z.string().min(1),
-  sha256: z.string().regex(/^[a-f0-9]{64}$/),
-});
-
 export const JourneyCaseSchema = z.object({
   schemaVersion: z.literal(JOURNEY_SCHEMA_VERSION),
-  compilerVersion: z.string().min(1),
-  source: JourneySourceSchema,
+  sourcePath: z.string().min(1),
   id: SafeArtifactIdSchema,
   name: z.string().min(1),
   description: z.string().optional(),
   steps: z.array(JourneyStepSchema).min(1),
-  compiler: z
-    .object({
-      usedAI: z.boolean(),
-      model: z.string().optional(),
-      promptTokens: z.number().int().nonnegative().optional(),
-      completionTokens: z.number().int().nonnegative().optional(),
-    })
-    .optional(),
 });
 export type JourneyCase = z.infer<typeof JourneyCaseSchema>;
+
+export const JourneyExecutionSchema = z.object({
+  deviceId: z.string().optional(),
+  packageName: z.string().optional(),
+  activity: z.string().optional(),
+  apk: z.string().optional(),
+  installMode: z.enum(['once', 'perJourney', 'never']).default('once'),
+  timeoutMs: z.number().int().positive().default(15_000),
+  allowDestructive: z.boolean().default(false),
+});
+export type JourneyExecution = z.infer<typeof JourneyExecutionSchema>;
+
+export const JourneyReportOptionsSchema = z.object({
+  screenshots: z
+    .enum(['failure-only', 'failure-and-key-steps', 'all'])
+    .default('failure-and-key-steps'),
+  recordVideo: z.boolean().default(false),
+  recordingEndpoint: z.string().url().optional(),
+});
+export type JourneyReportOptions = z.infer<typeof JourneyReportOptionsSchema>;
 
 export interface JourneyMatchedNode {
   strategy: z.infer<typeof JourneySelectorStrategySchema>;
@@ -156,21 +210,12 @@ export interface JourneyMatchedNode {
   pointOnly?: boolean;
 }
 
-export interface JourneyAIUsage {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-  cachedInputTokens: number;
-  timeCostMs: number;
-  calls: number;
-}
-
 export interface JourneyStepResult {
   stepId: string;
   instruction: string;
   status: JourneyStepStatus;
   sensitive?: boolean;
-  engineUsed?: Exclude<JourneyEngine, 'hybrid'>;
+  engineUsed?: 'android-cli';
   matchedBy?: JourneyMatchedNode;
   commands: string[];
   beforeScreenshot?: string;
@@ -179,7 +224,6 @@ export interface JourneyStepResult {
   finishedAt: number;
   durationMs: number;
   failureReason?: string;
-  aiUsage?: JourneyAIUsage;
   videoTimestampMs?: number;
   videoPath?: string;
 }
@@ -188,7 +232,7 @@ export interface JourneyRunResult {
   journeyId: string;
   journeyName: string;
   sourcePath: string;
-  engine: JourneyEngine;
+  engine: 'android-cli';
   status: JourneyStepStatus;
   startedAt: number;
   finishedAt: number;
@@ -197,6 +241,5 @@ export interface JourneyRunResult {
   videoPath?: string;
   recordingStatus?: 'disabled' | 'recorded' | 'unavailable';
   recordingFailureReason?: string;
-  aiTokensUsed: number;
   steps: JourneyStepResult[];
 }

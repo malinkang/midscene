@@ -194,6 +194,7 @@ function nodeValue(
       return node.contentDescription;
     case 'text':
     case 'textContains':
+    case 'textRegex':
       return node.text;
     case 'className':
       return node.className;
@@ -211,6 +212,9 @@ function matches(
       .toLocaleLowerCase()
       .includes(selector.value.toLocaleLowerCase());
   }
+  if (selector.strategy === 'textRegex') {
+    return new RegExp(selector.value, 'i').test(actual);
+  }
   if (selector.strategy === 'resourceId' && !selector.value.includes(':id/')) {
     return (
       actual === selector.value || actual.endsWith(`:id/${selector.value}`)
@@ -219,7 +223,20 @@ function matches(
   return actual.toLocaleLowerCase() === selector.value.toLocaleLowerCase();
 }
 
-export class JourneySelectorError extends Error {}
+export type JourneySelectorErrorCode =
+  | 'NOT_FOUND'
+  | 'AMBIGUOUS'
+  | 'ORDINAL_OUT_OF_RANGE';
+
+export class JourneySelectorError extends Error {
+  constructor(
+    readonly code: JourneySelectorErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'JourneySelectorError';
+  }
+}
 
 export function resolveJourneySelector(
   nodes: AndroidLayoutNode[],
@@ -239,12 +256,14 @@ export function resolveJourneySelector(
     const ordinal = candidate.ordinal ?? selector.ordinal;
     if (ordinal === undefined && matching.length > 1) {
       throw new JourneySelectorError(
+        'AMBIGUOUS',
         `Selector ${candidate.strategy}=${JSON.stringify(candidate.value)} matched ${matching.length} nodes; add ordinal`,
       );
     }
     const node = matching[ordinal ?? 0];
     if (!node) {
       throw new JourneySelectorError(
+        'ORDINAL_OUT_OF_RANGE',
         `Selector ordinal ${ordinal} is out of range for ${matching.length} matches`,
       );
     }
@@ -260,6 +279,7 @@ export function resolveJourneySelector(
     };
   }
   throw new JourneySelectorError(
+    'NOT_FOUND',
     `No visible node matched ${selector.strategy}=${JSON.stringify(selector.value)}`,
   );
 }

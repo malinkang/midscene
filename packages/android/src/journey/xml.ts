@@ -1,15 +1,18 @@
-import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DOMParser } from '@xmldom/xmldom';
 
+export interface ParsedJourneyXmlAction {
+  instruction: string;
+  attributes: Record<string, string>;
+}
+
 export interface ParsedJourneyXml {
   sourcePath: string;
-  sourceHash: string;
   id: string;
   name: string;
   description?: string;
-  actions: string[];
+  actions: ParsedJourneyXmlAction[];
 }
 
 function normalizedText(value: string | null | undefined): string {
@@ -22,6 +25,26 @@ function slugify(value: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
   return slug || 'android-journey';
+}
+
+function directChildrenByName(element: Element, tagName: string): Element[] {
+  const matches: Element[] = [];
+  for (let index = 0; index < element.childNodes.length; index += 1) {
+    const child = element.childNodes.item(index);
+    if (child?.nodeType === 1 && child.nodeName === tagName) {
+      matches.push(child as Element);
+    }
+  }
+  return matches;
+}
+
+function actionAttributes(element: Element): Record<string, string> {
+  const attributes: Record<string, string> = {};
+  for (let index = 0; index < element.attributes.length; index += 1) {
+    const attribute = element.attributes.item(index);
+    if (attribute) attributes[attribute.name] = attribute.value.trim();
+  }
+  return attributes;
 }
 
 export function parseJourneyXml(
@@ -57,28 +80,35 @@ export function parseJourneyXml(
   }
 
   const name = normalizedText(journey.getAttribute('name'));
-  if (!name) {
-    throw new Error(`Journey name is required in ${sourcePath}`);
-  }
+  if (!name) throw new Error(`Journey name is required in ${sourcePath}`);
 
-  const actionElements = journey.getElementsByTagName('action');
-  const actions = Array.from({ length: actionElements.length }, (_, index) =>
-    normalizedText(actionElements.item(index)?.textContent),
-  );
-  if (actions.length === 0 || actions.some((action) => !action)) {
+  const actionsContainers = directChildrenByName(journey, 'actions');
+  if (actionsContainers.length !== 1) {
+    throw new Error(
+      `Journey must contain exactly one <actions> element in ${sourcePath}`,
+    );
+  }
+  const actionElements = directChildrenByName(actionsContainers[0], 'action');
+  const actions = actionElements.map((element) => ({
+    instruction: normalizedText(element.textContent),
+    attributes: actionAttributes(element),
+  }));
+  if (actions.length === 0 || actions.some((action) => !action.instruction)) {
     throw new Error(
       `Journey must contain non-empty <action> entries in ${sourcePath}`,
     );
   }
 
-  const descriptionElement = journey
-    .getElementsByTagName('description')
-    .item(0);
-  const description = normalizedText(descriptionElement?.textContent);
+  const descriptions = directChildrenByName(journey, 'description');
+  if (descriptions.length > 1) {
+    throw new Error(
+      `Journey may contain at most one <description> in ${sourcePath}`,
+    );
+  }
+  const description = normalizedText(descriptions[0]?.textContent);
 
   return {
     sourcePath,
-    sourceHash: createHash('sha256').update(xml).digest('hex'),
     id: slugify(
       `${path.basename(sourcePath, path.extname(sourcePath))}-${name}`,
     ),

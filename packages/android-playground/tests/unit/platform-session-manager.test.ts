@@ -24,9 +24,6 @@ vi.mock('@midscene/android', () => ({
   ),
   createJourneyPlaygroundActions: createJourneyPlaygroundActionsMock,
   getConnectedDevicesWithDetails: getConnectedDevicesWithDetailsMock,
-  loadJourneyConfig: vi.fn(async () => ({
-    reportOutput: `${process.cwd()}/midscene_run/journeys`,
-  })),
 }));
 
 vi.mock('@midscene/shared/node', () => ({

@@ -61,15 +61,18 @@ class FakeCommandRunner implements JourneyCommandRunner {
   }
 }
 
-type JourneyStepInput = Omit<JourneyCase['steps'][number], 'sensitive'> & {
+type JourneyStepInput = Omit<
+  JourneyCase['steps'][number],
+  'optional' | 'sensitive'
+> & {
+  optional?: boolean;
   sensitive?: boolean;
 };
 
 function journey(steps: JourneyStepInput[]): JourneyCase {
   return JourneyCaseSchema.parse({
-    schemaVersion: 1,
-    compilerVersion: '1.0.0',
-    source: { path: '/repo/core.xml', sha256: 'a'.repeat(64) },
+    schemaVersion: 2,
+    sourcePath: '/repo/core.xml',
     id: 'core',
     name: 'Core',
     steps,
@@ -77,10 +80,7 @@ function journey(steps: JourneyStepInput[]): JourneyCase {
 }
 
 const execution = {
-  engine: 'android-cli' as const,
   deviceId: 'device-1',
-  compiledDir: 'compiled',
-  fallback: 'none' as const,
   installMode: 'never' as const,
   packageName: 'com.example',
   timeoutMs: 1000,
@@ -208,6 +208,77 @@ describe('Android Journey runner', () => {
       'FAILED',
       'SKIPPED',
     ]);
+  });
+
+  it('skips an optional missing selector and continues the Journey', async () => {
+    const output = await mkdtemp(path.join(os.tmpdir(), 'midscene-report-'));
+    const result = await new AndroidJourneyRunner().run({
+      journey: journey([
+        {
+          id: 'action-001',
+          originalInstruction: 'Tap an optional permission button.',
+          kind: 'tap',
+          selector: { strategy: 'text', value: 'Allow' },
+          timeoutMs: 10,
+          optional: true,
+          destructive: false,
+          evidence: false,
+        },
+        {
+          id: 'action-002',
+          originalInstruction: 'Wait 1 ms.',
+          kind: 'wait',
+          durationMs: 1,
+          timeoutMs: 1000,
+          destructive: false,
+          evidence: false,
+        },
+      ]),
+      execution,
+      report,
+      reportOutput: output,
+      commandRunner: new FakeCommandRunner({ nodes: [] }),
+    });
+
+    expect(result.status).toBe('PASSED');
+    expect(result.steps.map((step) => step.status)).toEqual([
+      'SKIPPED',
+      'PASSED',
+    ]);
+    expect(result.steps[0].failureReason).toMatch(
+      /optional selector not found/i,
+    );
+  });
+
+  it('fails an optional selector when the match is ambiguous', async () => {
+    const output = await mkdtemp(path.join(os.tmpdir(), 'midscene-report-'));
+    const result = await new AndroidJourneyRunner().run({
+      journey: journey([
+        {
+          id: 'action-001',
+          originalInstruction: 'Tap Wallet.',
+          kind: 'tap',
+          selector: { strategy: 'text', value: 'Wallet' },
+          timeoutMs: 10,
+          optional: true,
+          destructive: false,
+          evidence: false,
+        },
+      ]),
+      execution,
+      report,
+      reportOutput: output,
+      commandRunner: new FakeCommandRunner({
+        nodes: [
+          { text: 'Wallet', bounds: '[0,0][100,100]' },
+          { text: 'Wallet', bounds: '[0,100][100,200]' },
+        ],
+      }),
+    });
+
+    expect(result.status).toBe('FAILED');
+    expect(result.steps[0].status).toBe('FAILED');
+    expect(result.steps[0].failureReason).toMatch(/matched 2 nodes/);
   });
 
   it('waits for a selector to appear within the step timeout', async () => {
@@ -414,71 +485,6 @@ describe('Android Journey runner', () => {
     );
   });
 
-  it('falls back only the unsupported hybrid step to Midscene', async () => {
-    const output = await mkdtemp(path.join(os.tmpdir(), 'midscene-report-'));
-    let metrics = {
-      totalPromptTokens: 10,
-      totalCompletionTokens: 2,
-      totalTokens: 12,
-      totalCachedInput: 0,
-      totalTimeCostMs: 100,
-      calls: 1,
-      byIntent: {},
-      byModel: {},
-    };
-    const aiAct = vi.fn(async (): Promise<string | undefined> => {
-      metrics = {
-        ...metrics,
-        totalPromptTokens: 30,
-        totalCompletionTokens: 7,
-        totalTokens: 37,
-        totalCachedInput: 4,
-        totalTimeCostMs: 260,
-        calls: 2,
-      };
-      return undefined;
-    });
-    const result = await new AndroidJourneyRunner().run({
-      journey: journey([
-        {
-          id: 'action-001',
-          originalInstruction: 'Tap the first visible task card.',
-          kind: 'midscene',
-          timeoutMs: 1000,
-          destructive: false,
-          evidence: false,
-        },
-      ]),
-      execution: { ...execution, engine: 'hybrid', fallback: 'step' },
-      report,
-      reportOutput: output,
-      engine: 'hybrid',
-      commandRunner: new FakeCommandRunner({ nodes: [] }),
-      agent: {
-        aiAct,
-        aiAssert: vi.fn(async () => ({
-          pass: true,
-          thought: undefined,
-          message: undefined,
-        })),
-        get metrics() {
-          return metrics;
-        },
-      },
-    });
-    expect(result.status).toBe('PASSED');
-    expect(result.steps[0].engineUsed).toBe('midscene');
-    expect(result.steps[0].aiUsage).toEqual({
-      promptTokens: 20,
-      completionTokens: 5,
-      totalTokens: 25,
-      cachedInputTokens: 4,
-      timeCostMs: 160,
-      calls: 1,
-    });
-    expect(aiAct).toHaveBeenCalledOnce();
-  });
-
   it('attaches scrcpy recording timestamps and video paths to the report result', async () => {
     const output = await mkdtemp(path.join(os.tmpdir(), 'midscene-report-'));
     const start = vi.fn(async (outputPath: string) => ({
@@ -548,6 +554,40 @@ describe('Android Journey runner', () => {
         (call) => call.command === 'adb' && call.args.includes('tap'),
       ),
     ).toBe(false);
+  });
+
+  it('checks that a selected element is fully within the Android screen', async () => {
+    const output = await mkdtemp(path.join(os.tmpdir(), 'midscene-report-'));
+    const result = await new AndroidJourneyRunner().run({
+      journey: journey([
+        {
+          id: 'action-001',
+          originalInstruction: 'Verify the progress is not clipped.',
+          kind: 'assert',
+          assertion: {
+            mode: 'withinScreen',
+            selector: { strategy: 'resourceId', value: 'progress' },
+          },
+          timeoutMs: 1000,
+          destructive: false,
+          evidence: false,
+        },
+      ]),
+      execution,
+      report,
+      reportOutput: output,
+      commandRunner: new FakeCommandRunner({
+        nodes: [
+          {
+            resourceId: 'com.example:id/progress',
+            bounds: '[20,100][1060,1800]',
+          },
+        ],
+      }),
+    });
+
+    expect(result.status).toBe('PASSED');
+    expect(result.steps[0].matchedBy?.resourceId).toContain('progress');
   });
 
   it('uses an Android CLI center point when full bounds are unavailable', async () => {
@@ -663,168 +703,6 @@ describe('Android Journey runner', () => {
     );
     expect(persisted.length).toBeGreaterThan(0);
     expect(persisted.join('\n')).not.toContain(secret);
-  });
-
-  it('never sends a sensitive step to the Midscene agent', async () => {
-    const output = await mkdtemp(path.join(os.tmpdir(), 'midscene-report-'));
-    const aiAct = vi.fn(async (): Promise<string | undefined> => undefined);
-    const result = await new AndroidJourneyRunner().run({
-      journey: journey([
-        {
-          id: 'action-001',
-          originalInstruction: 'Fill the password from the test vault.',
-          kind: 'midscene',
-          timeoutMs: 1000,
-          destructive: false,
-          sensitive: true,
-          evidence: true,
-        },
-      ]),
-      execution: { ...execution, engine: 'midscene' },
-      report: { ...report, screenshots: 'all' },
-      reportOutput: output,
-      commandRunner: new FakeCommandRunner({ nodes: [] }),
-      engine: 'midscene',
-      agent: {
-        aiAct,
-        aiAssert: vi.fn(),
-        metrics: {
-          totalPromptTokens: 0,
-          totalCompletionTokens: 0,
-          totalTokens: 0,
-          totalCachedInput: 0,
-          totalTimeCostMs: 0,
-          calls: 0,
-          byIntent: {},
-          byModel: {},
-        },
-      },
-    });
-
-    expect(result.status).toBe('FAILED');
-    expect(result.steps[0].failureReason).toMatch(
-      /requires deterministic Android CLI execution/,
-    );
-    expect(result.steps[0].beforeScreenshot).toBeUndefined();
-    expect(result.steps[0].afterScreenshot).toBeUndefined();
-    expect(aiAct).not.toHaveBeenCalled();
-  });
-
-  it('fails a step that exceeds its configured AI token budget', async () => {
-    const output = await mkdtemp(path.join(os.tmpdir(), 'midscene-report-'));
-    let metrics = {
-      totalPromptTokens: 0,
-      totalCompletionTokens: 0,
-      totalTokens: 0,
-      totalCachedInput: 0,
-      totalTimeCostMs: 0,
-      calls: 0,
-      byIntent: {},
-      byModel: {},
-    };
-    const aiAct = vi.fn(async (): Promise<string | undefined> => {
-      metrics = {
-        ...metrics,
-        totalPromptTokens: 9,
-        totalCompletionTokens: 2,
-        totalTokens: 11,
-        totalTimeCostMs: 10,
-        calls: 1,
-      };
-      return undefined;
-    });
-    const result = await new AndroidJourneyRunner().run({
-      journey: journey([
-        {
-          id: 'action-001',
-          originalInstruction: 'Inspect the visual state.',
-          kind: 'midscene',
-          timeoutMs: 1000,
-          destructive: false,
-          sensitive: false,
-          evidence: false,
-        },
-      ]),
-      execution: { ...execution, maxAiTokensPerStep: 10 },
-      report,
-      reportOutput: output,
-      commandRunner: new FakeCommandRunner({ nodes: [] }),
-      engine: 'midscene',
-      agent: {
-        aiAct,
-        aiAssert: vi.fn(),
-        get metrics() {
-          return metrics;
-        },
-      },
-    });
-
-    expect(result.status).toBe('FAILED');
-    expect(result.aiTokensUsed).toBe(11);
-    expect(result.steps[0].failureReason).toMatch(/budget exceeded \(11\/10\)/);
-    expect(
-      result.steps[0].commands.some((command) =>
-        command.includes('action-001-failure.png'),
-      ),
-    ).toBe(true);
-  });
-
-  it('does not start another AI step after the Journey budget is exhausted', async () => {
-    const output = await mkdtemp(path.join(os.tmpdir(), 'midscene-report-'));
-    let metrics = {
-      totalPromptTokens: 0,
-      totalCompletionTokens: 0,
-      totalTokens: 0,
-      totalCachedInput: 0,
-      totalTimeCostMs: 0,
-      calls: 0,
-      byIntent: {},
-      byModel: {},
-    };
-    const aiAct = vi.fn(async (): Promise<string | undefined> => {
-      metrics = {
-        ...metrics,
-        totalPromptTokens: 8,
-        totalCompletionTokens: 2,
-        totalTokens: 10,
-        totalTimeCostMs: 10,
-        calls: 1,
-      };
-      return undefined;
-    });
-    const visualStep = (id: string) => ({
-      id,
-      originalInstruction: 'Inspect the visual state.',
-      kind: 'midscene' as const,
-      timeoutMs: 1000,
-      destructive: false,
-      sensitive: false,
-      evidence: false,
-    });
-    const result = await new AndroidJourneyRunner().run({
-      journey: journey([visualStep('action-001'), visualStep('action-002')]),
-      execution: { ...execution, maxAiTokensPerJourney: 10 },
-      report,
-      reportOutput: output,
-      commandRunner: new FakeCommandRunner({ nodes: [] }),
-      engine: 'midscene',
-      agent: {
-        aiAct,
-        aiAssert: vi.fn(),
-        get metrics() {
-          return metrics;
-        },
-      },
-    });
-
-    expect(result.steps.map((step) => step.status)).toEqual([
-      'PASSED',
-      'FAILED',
-    ]);
-    expect(result.steps[1].failureReason).toMatch(
-      /budget exhausted \(10\/10\)/,
-    );
-    expect(aiAct).toHaveBeenCalledOnce();
   });
 
   it('finalizes recording when a live status callback throws', async () => {

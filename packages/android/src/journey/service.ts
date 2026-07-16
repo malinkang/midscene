@@ -1,141 +1,139 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { AndroidAgent } from '../agent';
-import { agentFromAdbDevice } from '../agent';
+import { glob } from 'glob';
 import { AndroidCliBridge } from './android-cli-bridge';
-import {
-  getJourneyArtifactPath,
-  resolveJourneySourceFiles,
-  validateJourneyArtifact,
-  writeJourneyArtifact,
-} from './artifact';
-import { compileJourney, compileUnknownJourneyStepsWithAI } from './compiler';
-import { loadJourneyConfig } from './config';
+import { compileJourney } from './compiler';
+import { assertResolvedPathWithinRoot } from './path-safety';
 import { AndroidJourneyRunner } from './runner';
-import type { JourneyCase, JourneyEngine, JourneyRunResult } from './types';
+import {
+  type JourneyCase,
+  type JourneyExecution,
+  JourneyExecutionSchema,
+  type JourneyReportOptions,
+  JourneyReportOptionsSchema,
+  type JourneyRunResult,
+} from './types';
 import { readJourneyXml } from './xml';
 
-async function configuredSources(
-  configPath: string,
-  sourcePatterns?: string[],
-  allowedRoot?: string,
-) {
-  const loaded = await loadJourneyConfig(configPath, { allowedRoot });
-  const sources = await resolveJourneySourceFiles(
-    sourcePatterns ?? loaded.config.source.files,
-    loaded.sourceRoot,
-  );
-  return { loaded, sources };
-}
-
-export async function compileConfiguredJourneys(
-  configPath: string,
-  options: {
-    useAI?: boolean;
-    sourcePatterns?: string[];
-    allowedRoot?: string;
-  } = {},
-): Promise<string[]> {
-  const { loaded, sources } = await configuredSources(
-    configPath,
-    options.sourcePatterns,
-    options.allowedRoot,
-  );
-  const useAI = options.useAI ?? loaded.config.compile.useAI;
-  const artifacts: string[] = [];
-  for (const sourcePath of sources) {
-    const source = await readJourneyXml(
-      sourcePath,
-      path.relative(loaded.sourceRoot, sourcePath).split(path.sep).join('/'),
-    );
-    const journey = await compileJourney(source, {
-      ...(useAI ? { aiCompiler: compileUnknownJourneyStepsWithAI } : {}),
-    });
-    const artifactPath = getJourneyArtifactPath(
-      sourcePath,
-      loaded.sourceRoot,
-      loaded.compiledDir,
-    );
-    await writeJourneyArtifact(artifactPath, journey);
-    artifacts.push(artifactPath);
-  }
-  return artifacts;
-}
-
-export async function validateConfiguredJourneys(
-  configPath: string,
-  options: { sourcePatterns?: string[]; allowedRoot?: string } = {},
-): Promise<JourneyCase[]> {
-  const { loaded, sources } = await configuredSources(
-    configPath,
-    options.sourcePatterns,
-    options.allowedRoot,
-  );
-  return Promise.all(
-    sources.map((sourcePath) =>
-      validateJourneyArtifact(
-        sourcePath,
-        getJourneyArtifactPath(
-          sourcePath,
-          loaded.sourceRoot,
-          loaded.compiledDir,
-        ),
-      ),
-    ),
-  );
-}
-
-export interface RunConfiguredJourneysOptions {
-  engine?: JourneyEngine;
-  allowDestructive?: boolean;
-  agent?: Pick<AndroidAgent, 'aiAct' | 'aiAssert' | 'metrics'>;
-  onStep?: Parameters<AndroidJourneyRunner['run']>[0]['onStep'];
-  recordingEndpoint?: string;
+export interface JourneySourceOptions {
+  journeyDir: string;
   sourcePatterns?: string[];
-  signal?: AbortSignal;
-  runId?: string;
   allowedRoot?: string;
 }
 
-export async function runConfiguredJourneys(
-  configPath: string,
-  options: RunConfiguredJourneysOptions = {},
-): Promise<{
+export async function resolveJourneySourceFiles(
+  patterns: string[],
+  journeyDir: string,
+): Promise<string[]> {
+  const sourceRoot = path.resolve(journeyDir);
+  const matches = await glob(patterns, {
+    cwd: sourceRoot,
+    absolute: true,
+    nodir: true,
+    windowsPathsNoEscape: true,
+  });
+  const files = (
+    await Promise.all(
+      Array.from(new Set(matches.map((file) => path.resolve(file)))).map(
+        (file) =>
+          assertResolvedPathWithinRoot(sourceRoot, file, 'Journey source'),
+      ),
+    )
+  ).sort();
+  if (files.length === 0) {
+    throw new Error(
+      `No Journey XML files matched ${patterns.join(', ')} under ${sourceRoot}`,
+    );
+  }
+  return files;
+}
+
+async function resolveSourceOptions(options: JourneySourceOptions) {
+  const journeyDir = path.resolve(options.journeyDir);
+  if (options.allowedRoot) {
+    await assertResolvedPathWithinRoot(
+      options.allowedRoot,
+      journeyDir,
+      'Journey directory',
+    );
+  }
+  const sources = await resolveJourneySourceFiles(
+    options.sourcePatterns ?? ['*.journey.xml'],
+    journeyDir,
+  );
+  return { journeyDir, sources };
+}
+
+export async function validateJourneys(
+  options: JourneySourceOptions,
+): Promise<JourneyCase[]> {
+  const { journeyDir, sources } = await resolveSourceOptions(options);
+  return Promise.all(
+    sources.map(async (sourcePath) => {
+      const displayPath = path
+        .relative(journeyDir, sourcePath)
+        .split(path.sep)
+        .join('/');
+      return compileJourney(await readJourneyXml(sourcePath, displayPath));
+    }),
+  );
+}
+
+export interface RunJourneysOptions extends JourneySourceOptions {
+  execution?: Partial<JourneyExecution>;
+  report?: Partial<JourneyReportOptions>;
+  reportOutput?: string;
+  onStep?: Parameters<AndroidJourneyRunner['run']>[0]['onStep'];
+  signal?: AbortSignal;
+  runId?: string;
+}
+
+export async function runJourneys(options: RunJourneysOptions): Promise<{
   results: JourneyRunResult[];
   summaryPath: string;
   cancelled: boolean;
 }> {
-  const loaded = await loadJourneyConfig(configPath, {
-    allowedRoot: options.allowedRoot,
-  });
-  const engine = options.engine ?? loaded.config.execution.engine;
-  const runId = options.runId ?? `journey-${Date.now()}`;
-  const execution = {
-    ...loaded.config.execution,
-    ...(loaded.config.execution.deviceId || !process.env.ANDROID_SERIAL
+  const reportOutput = path.resolve(
+    options.reportOutput ?? 'midscene_run/journeys',
+  );
+  let execution = JourneyExecutionSchema.parse({
+    ...options.execution,
+    ...(options.execution?.deviceId || !process.env.ANDROID_SERIAL
       ? {}
       : { deviceId: process.env.ANDROID_SERIAL }),
-    engine,
-    ...(typeof options.allowDestructive === 'boolean'
-      ? { allowDestructive: options.allowDestructive }
+    ...(options.execution?.apk
+      ? { apk: path.resolve(options.execution.apk) }
       : {}),
-    ...(loaded.config.execution.apk
-      ? { apk: path.resolve(loaded.baseDir, loaded.config.execution.apk) }
-      : {}),
-  };
-  const journeys = await validateConfiguredJourneys(configPath, {
-    sourcePatterns: options.sourcePatterns,
-    allowedRoot: options.allowedRoot,
   });
-  await mkdir(loaded.reportOutput, { recursive: true });
-  const liveStatusPath = path.join(
-    loaded.reportOutput,
-    'journey-live-status.json',
-  );
+  const report = JourneyReportOptionsSchema.parse(options.report ?? {});
+  const runId = options.runId ?? `journey-${Date.now()}`;
+
+  if (options.allowedRoot) {
+    await Promise.all([
+      assertResolvedPathWithinRoot(
+        options.allowedRoot,
+        reportOutput,
+        'Journey report output',
+      ),
+      ...(execution.apk
+        ? [
+            assertResolvedPathWithinRoot(
+              options.allowedRoot,
+              execution.apk,
+              'Journey APK',
+            ),
+          ]
+        : []),
+    ]);
+  }
+
+  const journeys = await validateJourneys(options);
+  await mkdir(reportOutput, { recursive: true });
+  const liveStatusPath = path.join(reportOutput, 'journey-live-status.json');
   const liveSteps: Array<{
     journeyId: string;
     journeyName: string;
-    result: Parameters<NonNullable<RunConfiguredJourneysOptions['onStep']>>[0];
+    result: Parameters<NonNullable<RunJourneysOptions['onStep']>>[0];
   }> = [];
   const writeLiveStatus = async (
     state: 'running' | 'completed' | 'failed' | 'cancelled',
@@ -148,7 +146,7 @@ export async function runConfiguredJourneys(
           generatedAt: new Date().toISOString(),
           runId,
           state,
-          engine,
+          engine: 'android-cli',
           steps: liveSteps,
           ...extra,
         },
@@ -162,54 +160,41 @@ export async function runConfiguredJourneys(
     totalJourneys: journeys.length,
     completedJourneys: 0,
   });
-  let journeyExecution = execution;
-  let ownedAgent: AndroidAgent | undefined;
-  let agent = engine === 'android-cli' ? undefined : options.agent;
+
   const results: JourneyRunResult[] = [];
   try {
     if (execution.apk && execution.installMode === 'once') {
       const setupCommands: string[] = [];
-      const setupBridge = new AndroidCliBridge({
+      await new AndroidCliBridge({
         execution,
-        artifactDir: path.join(loaded.reportOutput, 'setup'),
+        artifactDir: path.join(reportOutput, 'setup'),
         signal: options.signal,
-      });
-      await setupBridge.launch(setupCommands);
+      }).launch(setupCommands);
       await writeFile(
-        path.join(loaded.reportOutput, 'setup-commands.json'),
+        path.join(reportOutput, 'setup-commands.json'),
         `${JSON.stringify(setupCommands, null, 2)}\n`,
         'utf8',
       );
-      const { apk: _installedApk, ...withoutApk } = execution;
-      journeyExecution = withoutApk;
+      execution = JourneyExecutionSchema.parse({
+        ...execution,
+        apk: undefined,
+      });
     } else if (execution.installMode === 'never') {
-      const { apk: _ignoredApk, ...withoutApk } = execution;
-      journeyExecution = withoutApk;
+      execution = JourneyExecutionSchema.parse({
+        ...execution,
+        apk: undefined,
+      });
     }
 
-    if (engine !== 'android-cli' && !agent) {
-      ownedAgent = await agentFromAdbDevice(execution.deviceId, {
-        generateReport: false,
-        autoDismissKeyboard: false,
-      });
-      agent = ownedAgent;
-    }
     const runner = new AndroidJourneyRunner();
     for (const journey of journeys) {
       if (options.signal?.aborted) break;
       results.push(
         await runner.run({
           journey,
-          execution: journeyExecution,
-          report: {
-            ...loaded.config.report,
-            recordingEndpoint:
-              options.recordingEndpoint ??
-              loaded.config.report.recordingEndpoint,
-          },
-          reportOutput: loaded.reportOutput,
-          engine,
-          agent,
+          execution,
+          report,
+          reportOutput,
           signal: options.signal,
           onStep: async (result) => {
             liveSteps.push({
@@ -236,20 +221,18 @@ export async function runConfiguredJourneys(
       completedJourneys: results.length,
     });
     throw error;
-  } finally {
-    await ownedAgent?.destroy();
   }
 
   const failed = results.filter((result) => result.status === 'FAILED');
   const cancelled = Boolean(options.signal?.aborted);
-  const summaryPath = path.join(loaded.reportOutput, 'journey-summary.json');
+  const summaryPath = path.join(reportOutput, 'journey-summary.json');
   await writeFile(
     summaryPath,
     `${JSON.stringify(
       {
         generatedAt: new Date().toISOString(),
         runId,
-        engine,
+        engine: 'android-cli',
         total: results.length,
         passed: results.length - failed.length,
         failed: failed.length,
@@ -261,7 +244,12 @@ export async function runConfiguredJourneys(
     )}\n`,
     'utf8',
   );
-  await writeLiveStatus(cancelled ? 'cancelled' : 'completed', {
+  const finalState = cancelled
+    ? 'cancelled'
+    : failed.length > 0
+      ? 'failed'
+      : 'completed';
+  await writeLiveStatus(finalState, {
     totalJourneys: journeys.length,
     completedJourneys: results.length,
     passed: results.length - failed.length,
@@ -271,7 +259,11 @@ export async function runConfiguredJourneys(
       .map((result) => result.reportPath)
       .filter((reportPath): reportPath is string => Boolean(reportPath))
       .map((reportPath) => path.basename(path.dirname(reportPath))),
-    ...(cancelled ? { failureReason: 'Journey run cancelled' } : {}),
+    ...(cancelled
+      ? { failureReason: 'Journey run cancelled' }
+      : failed.length > 0
+        ? { failureReason: `${failed.length} Journey case(s) failed` }
+        : {}),
   });
   return { results, summaryPath, cancelled };
 }

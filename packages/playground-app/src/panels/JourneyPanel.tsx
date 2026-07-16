@@ -1,23 +1,11 @@
 import type { PlaygroundSDK } from '@midscene/playground';
-import {
-  Alert,
-  Button,
-  Checkbox,
-  Input,
-  Segmented,
-  Space,
-  Tag,
-  Typography,
-} from 'antd';
+import { Alert, Button, Checkbox, Input, Space, Tag, Typography } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import './JourneyPanel.less';
-
-type JourneyEngine = 'hybrid' | 'android-cli' | 'midscene';
 
 interface JourneyPanelProps {
   playgroundSDK: PlaygroundSDK;
   serverUrl?: string;
-  defaultEngine?: JourneyEngine;
 }
 
 interface JourneyActionEnvelope<T> {
@@ -45,7 +33,6 @@ interface JourneyLiveStatus {
     result?: {
       instruction?: string;
       status?: string;
-      engineUsed?: string;
     };
   }>;
 }
@@ -54,10 +41,8 @@ const JOURNEY_SETTINGS_STORAGE_KEY = 'midscene:journey-panel-settings';
 const JOURNEY_ACTIVE_RUN_STORAGE_KEY = 'midscene:journey-active-run';
 
 interface JourneyPanelSettings {
-  configPath: string;
+  journeyDir: string;
   source: string;
-  engine: JourneyEngine;
-  useAI: boolean;
 }
 
 interface ActiveJourneyRun {
@@ -66,14 +51,10 @@ interface ActiveJourneyRun {
   startedAt: number;
 }
 
-function loadJourneyPanelSettings(
-  defaultEngine: JourneyEngine,
-): JourneyPanelSettings {
+function loadJourneyPanelSettings(): JourneyPanelSettings {
   const defaults = {
-    configPath: 'midscene.journey.yml',
-    source: '',
-    engine: defaultEngine,
-    useAI: false,
+    journeyDir: 'app/src/journeysTest',
+    source: '*.journey.xml',
   };
   if (typeof window === 'undefined') return defaults;
   try {
@@ -81,20 +62,16 @@ function loadJourneyPanelSettings(
       window.localStorage.getItem(JOURNEY_SETTINGS_STORAGE_KEY) ||
       window.sessionStorage.getItem(JOURNEY_SETTINGS_STORAGE_KEY) ||
       '{}';
-    const stored = JSON.parse(serialized) as Partial<JourneyPanelSettings>;
+    const stored = JSON.parse(serialized) as Partial<JourneyPanelSettings> & {
+      configPath?: string;
+    };
     return {
-      configPath:
-        typeof stored.configPath === 'string'
-          ? stored.configPath
-          : defaults.configPath,
-      source: typeof stored.source === 'string' ? stored.source : '',
-      engine:
-        stored.engine === 'hybrid' ||
-        stored.engine === 'android-cli' ||
-        stored.engine === 'midscene'
-          ? stored.engine
-          : defaults.engine,
-      useAI: typeof stored.useAI === 'boolean' ? stored.useAI : false,
+      journeyDir:
+        typeof stored.journeyDir === 'string'
+          ? stored.journeyDir
+          : defaults.journeyDir,
+      source:
+        typeof stored.source === 'string' ? stored.source : defaults.source,
     };
   } catch {
     return defaults;
@@ -133,7 +110,7 @@ function storeJourneyPanelSettings(settings: JourneyPanelSettings): void {
       JSON.stringify(settings),
     );
   } catch {
-    // Persistence is a convenience; private browsing may disable storage.
+    // Persistence is optional in private browsing contexts.
   }
 }
 
@@ -182,20 +159,12 @@ async function loadJourneyLiveStatus(
   return expectedRunId && status.runId !== expectedRunId ? undefined : status;
 }
 
-export function JourneyPanel({
-  playgroundSDK,
-  serverUrl,
-  defaultEngine = 'hybrid',
-}: JourneyPanelProps) {
-  const initialSettings = useRef(loadJourneyPanelSettings(defaultEngine));
-  const [configPath, setConfigPath] = useState(
-    initialSettings.current.configPath,
+export function JourneyPanel({ playgroundSDK, serverUrl }: JourneyPanelProps) {
+  const initialSettings = useRef(loadJourneyPanelSettings());
+  const [journeyDir, setJourneyDir] = useState(
+    initialSettings.current.journeyDir,
   );
   const [source, setSource] = useState(initialSettings.current.source);
-  const [engine, setEngine] = useState<JourneyEngine>(
-    initialSettings.current.engine,
-  );
-  const [useAI, setUseAI] = useState(initialSettings.current.useAI);
   const [allowDestructive, setAllowDestructive] = useState(false);
   const initialActiveRun = useRef(loadActiveJourneyRun());
   const [operation, setOperation] = useState<string | undefined>(
@@ -213,16 +182,9 @@ export function JourneyPanel({
   );
   const isRunning = operation === 'run';
 
-  const currentSettings = (): JourneyPanelSettings => ({
-    configPath,
-    source,
-    engine,
-    useAI,
-  });
-
   useEffect(() => {
-    storeJourneyPanelSettings(currentSettings());
-  }, [configPath, source, engine, useAI]);
+    storeJourneyPanelSettings({ journeyDir, source });
+  }, [journeyDir, source]);
 
   const execute = async <T,>(
     action: string,
@@ -237,52 +199,34 @@ export function JourneyPanel({
       ),
     );
 
-  const runOperation = async (
-    name: 'compile' | 'validate',
-    task: () => Promise<string>,
-  ) => {
-    setOperation(name);
-    setError(undefined);
-    try {
-      setMessage(await task());
-    } catch (taskError) {
-      setError(
-        taskError instanceof Error ? taskError.message : String(taskError),
-      );
-    } finally {
-      setOperation(undefined);
-    }
-  };
-
   useEffect(() => {
     if (!isRunning) return;
     const base = serverUrl || window.location.origin;
     const poll = async () => {
       try {
         const nextStatus = await loadJourneyLiveStatus(base, runIdRef.current);
-        if (nextStatus) {
-          setLiveStatus(nextStatus);
-          if (
-            nextStatus.state === 'completed' ||
-            nextStatus.state === 'failed' ||
+        if (!nextStatus) return;
+        setLiveStatus(nextStatus);
+        if (
+          nextStatus.state === 'completed' ||
+          nextStatus.state === 'failed' ||
+          nextStatus.state === 'cancelled'
+        ) {
+          setReportUrls((nextStatus.reportIds ?? []).map(reportUrlForId));
+          setMessage(
             nextStatus.state === 'cancelled'
-          ) {
-            setReportUrls((nextStatus.reportIds ?? []).map(reportUrlForId));
-            setMessage(
-              nextStatus.state === 'cancelled'
-                ? 'Journey cancelled'
-                : nextStatus.state === 'completed'
-                  ? 'Journey completed'
-                  : 'Journey failed',
-            );
-            if (nextStatus.state === 'failed') {
-              setError(nextStatus.failureReason || 'Journey failed');
-            }
-            storeActiveJourneyRun(undefined);
-            runIdRef.current = undefined;
-            requestIdRef.current = undefined;
-            setOperation(undefined);
+              ? 'Journey cancelled'
+              : nextStatus.state === 'completed'
+                ? 'Journey completed'
+                : 'Journey failed',
+          );
+          if (nextStatus.state === 'failed') {
+            setError(nextStatus.failureReason || 'Journey failed');
           }
+          storeActiveJourneyRun(undefined);
+          runIdRef.current = undefined;
+          requestIdRef.current = undefined;
+          setOperation(undefined);
         }
       } catch {
         // The first poll can happen before the run creates its status file.
@@ -293,8 +237,30 @@ export function JourneyPanel({
     return () => window.clearInterval(timer);
   }, [isRunning, serverUrl]);
 
+  const handleValidate = async () => {
+    setOperation('validate');
+    setError(undefined);
+    try {
+      storeJourneyPanelSettings({ journeyDir, source });
+      const result = await execute<{
+        journeys: Array<{ id: string; steps: number }>;
+      }>('ValidateJourney', { journeyDir, source });
+      const steps = result.journeys.reduce(
+        (total, journey) => total + journey.steps,
+        0,
+      );
+      setMessage(`${result.journeys.length} Journey validated, ${steps} steps`);
+    } catch (taskError) {
+      setError(
+        taskError instanceof Error ? taskError.message : String(taskError),
+      );
+    } finally {
+      setOperation(undefined);
+    }
+  };
+
   const handleRun = async () => {
-    storeJourneyPanelSettings(currentSettings());
+    storeJourneyPanelSettings({ journeyDir, source });
     const runId = requestId('journey');
     const runRequestId = requestId('run');
     runIdRef.current = runId;
@@ -312,13 +278,7 @@ export function JourneyPanel({
     try {
       const result = await execute<JourneyRunActionResult>(
         'RunJourney',
-        {
-          configPath,
-          source: source || undefined,
-          engine,
-          allowDestructive,
-          runId,
-        },
+        { journeyDir, source, allowDestructive, runId },
         runRequestId,
       );
       try {
@@ -328,7 +288,7 @@ export function JourneyPanel({
         );
         if (finalStatus) setLiveStatus(finalStatus);
       } catch {
-        // The execution result still provides the report links and status.
+        // The execution result still provides the final report links.
       }
       setReportUrls(
         result.reportUrls.filter((url): url is string => Boolean(url)),
@@ -340,8 +300,9 @@ export function JourneyPanel({
             ? `${result.passed} Journey passed`
             : `${result.failed} Journey failed`,
       );
-      if (!result.cancelled && result.failed > 0)
+      if (!result.cancelled && result.failed > 0) {
         setError('One or more Journey cases failed');
+      }
     } catch (taskError) {
       setError(
         taskError instanceof Error ? taskError.message : String(taskError),
@@ -373,61 +334,30 @@ export function JourneyPanel({
     <section className="journey-panel" aria-label="Android Journey runner">
       <div className="journey-panel-heading">
         <div>
-          <strong>Journey</strong>
+          <strong>Android Journey</strong>
           <Tag color={isRunning ? 'processing' : error ? 'error' : 'success'}>
             {isRunning ? 'RUNNING' : error ? 'FAILED' : 'READY'}
           </Tag>
         </div>
-        <Segmented
-          size="small"
-          value={engine}
-          disabled={isRunning}
-          onChange={(value) => {
-            const nextEngine = value as JourneyEngine;
-            setEngine(nextEngine);
-            storeJourneyPanelSettings({
-              ...currentSettings(),
-              engine: nextEngine,
-            });
-          }}
-          options={[
-            { label: 'Hybrid', value: 'hybrid' },
-            { label: 'CLI', value: 'android-cli' },
-            { label: 'AI', value: 'midscene' },
-          ]}
-        />
+        <Typography.Text type="secondary">Android CLI</Typography.Text>
       </div>
 
       <div className="journey-panel-fields">
         <Input
           size="small"
-          aria-label="Journey config path"
-          value={configPath}
+          aria-label="Journey directory"
+          value={journeyDir}
           disabled={isRunning}
-          onChange={(event) => {
-            const nextConfigPath = event.target.value;
-            setConfigPath(nextConfigPath);
-            storeJourneyPanelSettings({
-              ...currentSettings(),
-              configPath: nextConfigPath,
-            });
-          }}
-          placeholder="midscene.journey.yml"
+          onChange={(event) => setJourneyDir(event.target.value)}
+          placeholder="app/src/journeysTest"
         />
         <Input
           size="small"
           aria-label="Journey source files"
           value={source}
           disabled={isRunning}
-          onChange={(event) => {
-            const nextSource = event.target.value;
-            setSource(nextSource);
-            storeJourneyPanelSettings({
-              ...currentSettings(),
-              source: nextSource,
-            });
-          }}
-          placeholder="Source glob or comma-separated files"
+          onChange={(event) => setSource(event.target.value)}
+          placeholder="*.journey.xml"
         />
       </div>
 
@@ -436,36 +366,8 @@ export function JourneyPanel({
           <Button
             size="small"
             disabled={isRunning}
-            loading={operation === 'compile'}
-            onClick={() =>
-              void runOperation('compile', async () => {
-                storeJourneyPanelSettings(currentSettings());
-                const result = await execute<{ artifacts: string[] }>(
-                  'CompileJourney',
-                  { configPath, source: source || undefined, useAI },
-                );
-                return `${result.artifacts.length} Journey compiled`;
-              })
-            }
-          >
-            Compile
-          </Button>
-          <Button
-            size="small"
-            disabled={isRunning}
             loading={operation === 'validate'}
-            onClick={() =>
-              void runOperation('validate', async () => {
-                storeJourneyPanelSettings(currentSettings());
-                const result = await execute<{
-                  journeys: Array<{ id: string }>;
-                }>('ValidateJourney', {
-                  configPath,
-                  source: source || undefined,
-                });
-                return `${result.journeys.length} Journey validated`;
-              })
-            }
+            onClick={() => void handleValidate()}
           >
             Validate
           </Button>
@@ -483,37 +385,20 @@ export function JourneyPanel({
             </Button>
           )}
         </Space>
-        <Space size={12} wrap>
-          <Checkbox
-            checked={useAI}
-            disabled={isRunning}
-            onChange={(event) => {
-              const nextUseAI = event.target.checked;
-              setUseAI(nextUseAI);
-              storeJourneyPanelSettings({
-                ...currentSettings(),
-                useAI: nextUseAI,
-              });
-            }}
-          >
-            AI compile
-          </Checkbox>
-          <Checkbox
-            checked={allowDestructive}
-            disabled={isRunning}
-            onChange={(event) => setAllowDestructive(event.target.checked)}
-          >
-            Destructive
-          </Checkbox>
-        </Space>
+        <Checkbox
+          checked={allowDestructive}
+          disabled={isRunning}
+          onChange={(event) => setAllowDestructive(event.target.checked)}
+        >
+          Destructive
+        </Checkbox>
       </div>
 
       <div className="journey-panel-status" aria-live="polite">
         <Typography.Text ellipsis>{message}</Typography.Text>
         {lastStep?.result ? (
           <Typography.Text type="secondary" ellipsis>
-            {lastStep.result.status} · {lastStep.result.engineUsed || 'pending'}{' '}
-            · {lastStep.result.instruction}
+            {lastStep.result.status} · {lastStep.result.instruction}
           </Typography.Text>
         ) : null}
         {liveStatus?.totalJourneys ? (

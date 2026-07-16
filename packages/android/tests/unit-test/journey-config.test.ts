@@ -3,71 +3,54 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  loadJourneyConfig,
+  assertResolvedPathWithinRoot,
   resolveJourneySourceFiles,
+  validateJourneys,
 } from '../../src/journey';
 
-function config(overrides: {
-  sourceRoot?: string;
-  compiledDir?: string;
-  reportOutput?: string;
-  apk?: string;
-}): string {
-  return `
-source:
-  root: ${overrides.sourceRoot ?? 'journeys'}
-  files: ["*.journey.xml"]
-execution:
-  compiledDir: ${overrides.compiledDir ?? 'compiled'}
-  ${overrides.apk ? `apk: ${overrides.apk}` : ''}
-report:
-  output: ${overrides.reportOutput ?? 'reports'}
-`;
-}
+const XML =
+  '<journey name="Smoke"><actions><action>Wait 1 second.</action></actions></journey>';
 
-describe('Android Journey config isolation', () => {
-  it.each([
-    ['source.root', { sourceRoot: '../../outside' }],
-    ['execution.compiledDir', { compiledDir: '../../outside' }],
-    ['report.output', { reportOutput: '../../outside' }],
-    ['execution.apk', { apk: '../../outside.apk' }],
-  ])('rejects %s outside the Playground root', async (label, overrides) => {
+describe('Android Journey path isolation', () => {
+  it('rejects a Journey directory outside the Playground root', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'midscene-root-'));
-    const project = path.join(root, 'project');
-    await mkdir(project);
-    const configPath = path.join(project, 'midscene.journey.yml');
-    await writeFile(configPath, config(overrides), 'utf8');
+    const outside = await mkdtemp(path.join(os.tmpdir(), 'midscene-outside-'));
+    await writeFile(path.join(outside, 'smoke.journey.xml'), XML, 'utf8');
 
     await expect(
-      loadJourneyConfig(configPath, { allowedRoot: root }),
-    ).rejects.toThrow(new RegExp(`${label} must be under`));
+      validateJourneys({ journeyDir: outside, allowedRoot: root }),
+    ).rejects.toThrow(/Journey directory must be under/);
   });
 
-  it('rejects source globs that escape source.root', async () => {
+  it('rejects source globs that escape the Journey directory', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'midscene-root-'));
     const sourceRoot = path.join(root, 'journeys');
     const outsideRoot = path.join(root, 'outside');
     await Promise.all([mkdir(sourceRoot), mkdir(outsideRoot)]);
-    await writeFile(
-      path.join(outsideRoot, 'escape.journey.xml'),
-      '<journey name="Escape"><actions><action>Wait 1 second.</action></actions></journey>',
-      'utf8',
-    );
+    await writeFile(path.join(outsideRoot, 'escape.journey.xml'), XML, 'utf8');
 
     await expect(
       resolveJourneySourceFiles(['../outside/*.journey.xml'], sourceRoot),
     ).rejects.toThrow(/Journey source must be under/);
   });
 
-  it('rejects a source.root symlink that resolves outside the Playground root', async () => {
+  it('rejects a Journey directory symlink that resolves outside the root', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'midscene-root-'));
     const outside = await mkdtemp(path.join(os.tmpdir(), 'midscene-outside-'));
-    await symlink(outside, path.join(root, 'journeys'));
-    const configPath = path.join(root, 'midscene.journey.yml');
-    await writeFile(configPath, config({}), 'utf8');
+    await writeFile(path.join(outside, 'smoke.journey.xml'), XML, 'utf8');
+    const linked = path.join(root, 'journeys');
+    await symlink(outside, linked);
 
     await expect(
-      loadJourneyConfig(configPath, { allowedRoot: root }),
-    ).rejects.toThrow(/source.root must be under/);
+      validateJourneys({ journeyDir: linked, allowedRoot: root }),
+    ).rejects.toThrow(/Journey directory must be under/);
+  });
+
+  it('accepts unresolved output paths under the allowed root', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'midscene-root-'));
+    const output = path.join(root, 'reports', 'next-run');
+    await expect(
+      assertResolvedPathWithinRoot(root, output, 'Journey report output'),
+    ).resolves.toBe(output);
   });
 });

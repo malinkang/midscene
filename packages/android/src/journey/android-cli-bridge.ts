@@ -6,14 +6,18 @@ import {
   type JourneyCommandRunner,
   formatRecordedCommand,
 } from './command-runner';
-import type { JourneyConfig } from './config';
 import {
   type AndroidLayoutNode,
   JourneySelectorError,
   flattenAndroidLayout,
   resolveJourneySelector,
 } from './selector';
-import type { JourneyMatchedNode, JourneySelector, JourneyStep } from './types';
+import type {
+  JourneyExecution,
+  JourneyMatchedNode,
+  JourneySelector,
+  JourneyStep,
+} from './types';
 
 function stdoutText(value: string | Buffer): string {
   return Buffer.isBuffer(value) ? value.toString('utf8') : value;
@@ -59,7 +63,7 @@ async function assertScreenshotHasVisiblePixels(image: Buffer): Promise<void> {
 }
 
 export interface AndroidCliBridgeOptions {
-  execution: JourneyConfig['execution'];
+  execution: JourneyExecution;
   artifactDir: string;
   commandRunner?: JourneyCommandRunner;
   signal?: AbortSignal;
@@ -67,7 +71,7 @@ export interface AndroidCliBridgeOptions {
 
 export class AndroidCliBridge {
   private readonly runner: JourneyCommandRunner;
-  private readonly execution: JourneyConfig['execution'];
+  private readonly execution: JourneyExecution;
   private readonly artifactDir: string;
   private readonly signal?: AbortSignal;
 
@@ -133,6 +137,7 @@ export class AndroidCliBridge {
       } catch (error) {
         if (
           !(error instanceof JourneySelectorError) ||
+          error.code !== 'NOT_FOUND' ||
           Date.now() >= deadline
         ) {
           throw error;
@@ -273,6 +278,7 @@ export class AndroidCliBridge {
   async swipe(
     direction: NonNullable<JourneyStep['swipeDirection']>,
     commands: string[],
+    durationMs = 400,
   ) {
     const { width, height } = await this.screenSize(commands);
     const points: Record<typeof direction, [number, number, number, number]> = {
@@ -287,13 +293,13 @@ export class AndroidCliBridge {
         'input',
         'swipe',
         ...points[direction].map((value) => String(Math.round(value))),
-        '400',
+        String(durationMs),
       ],
       commands,
     );
   }
 
-  private async screenSize(
+  async screenSize(
     commands: string[],
   ): Promise<{ width: number; height: number }> {
     const result = await this.adb(['shell', 'wm', 'size'], commands);
@@ -344,6 +350,36 @@ export class AndroidCliBridge {
       return undefined;
     }
 
+    if (assertion.mode === 'withinScreen') {
+      const matched = await this.resolve(
+        assertion.selector!,
+        commands,
+        false,
+        step.timeoutMs,
+      );
+      const { width, height } = await this.screenSize(commands);
+      const { left, top, right, bottom } = matched.bounds;
+      const valid = matched.pointOnly
+        ? left === right &&
+          top === bottom &&
+          left >= 0 &&
+          top >= 0 &&
+          left < width &&
+          top < height
+        : left >= 0 &&
+          top >= 0 &&
+          right > left &&
+          bottom > top &&
+          right <= width &&
+          bottom <= height;
+      if (!valid) {
+        throw new Error(
+          `Matched node bounds [${left},${top}][${right},${bottom}] are outside Android screen ${width}x${height}`,
+        );
+      }
+      return matched;
+    }
+
     const selectors = assertion.selector
       ? [assertion.selector]
       : (assertion.values ?? []).map((value) => ({
@@ -359,8 +395,14 @@ export class AndroidCliBridge {
       const matches = selectors.map((selector) => {
         try {
           return resolveJourneySelector(nodes, selector);
-        } catch {
-          return undefined;
+        } catch (error) {
+          if (
+            error instanceof JourneySelectorError &&
+            error.code === 'NOT_FOUND'
+          ) {
+            return undefined;
+          }
+          throw error;
         }
       });
       if (assertion.mode === 'visibleAny') {
@@ -377,11 +419,13 @@ export class AndroidCliBridge {
 
       if (Date.now() >= deadline) {
         if (assertion.mode === 'visibleAny') {
-          throw new Error(
+          throw new JourneySelectorError(
+            'NOT_FOUND',
             `None of the expected values are visible: ${(assertion.values ?? []).join(', ')}`,
           );
         }
-        throw new Error(
+        throw new JourneySelectorError(
+          'NOT_FOUND',
           `Not all expected values are visible: ${(assertion.values ?? []).join(', ')}`,
         );
       }

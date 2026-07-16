@@ -83,4 +83,16 @@ describe('Android Journey selector', () => {
       }).resourceId,
     ).toBe('com.example:id/wallet');
   });
+
+  it('matches visible text with a reviewed regular expression', () => {
+    const nodes = flattenAndroidLayout({
+      nodes: [{ text: '$12.50', bounds: '[0,0][100,100]' }],
+    });
+    expect(
+      resolveJourneySelector(nodes, {
+        strategy: 'textRegex',
+        value: '^\\$\\d+\\.\\d{2}$',
+      }).text,
+    ).toBe('$12.50');
+  });
 });

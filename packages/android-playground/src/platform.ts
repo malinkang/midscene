@@ -2,11 +2,9 @@ import path from 'node:path';
 import {
   AndroidAgent,
   AndroidDevice,
-  type JourneyEngine,
   assertResolvedPathWithinRoot,
   createJourneyPlaygroundActions,
   getConnectedDevicesWithDetails,
-  loadJourneyConfig,
 } from '@midscene/android';
 import {
   type PlaygroundSessionManager,
@@ -60,18 +58,10 @@ async function getAdbTargetsSafe(): Promise<AdbTargetsResult> {
 }
 
 async function resolveJourneyReportRoot(journeyRoot: string): Promise<string> {
-  const explicitRoot = process.env.MIDSCENE_JOURNEY_REPORT_ROOT;
-  const reportRoot = explicitRoot
-    ? path.resolve(explicitRoot)
-    : await loadJourneyConfig(
-        path.join(
-          journeyRoot,
-          process.env.MIDSCENE_JOURNEY_CONFIG ?? 'midscene.journey.yml',
-        ),
-        { allowedRoot: journeyRoot },
-      )
-        .then((loaded) => loaded.reportOutput)
-        .catch(() => path.join(journeyRoot, 'midscene_run/journeys'));
+  const reportRoot = path.resolve(
+    journeyRoot,
+    process.env.MIDSCENE_JOURNEY_REPORT_ROOT ?? 'midscene_run/journeys',
+  );
   return assertResolvedPathWithinRoot(
     journeyRoot,
     reportRoot,
@@ -86,8 +76,6 @@ export const androidPlaygroundPlatform = definePlaygroundPlatform<
   title: 'Midscene Android Playground',
   description: 'Android playground platform descriptor',
   async prepare(options) {
-    let activeAgent: AndroidAgent | undefined;
-    let journeyEngine: JourneyEngine = 'hybrid';
     const staticDir =
       options?.staticDir || path.join(__dirname, '../../static');
     const [playgroundPort, resolvedScrcpyPort] = await Promise.all([
@@ -143,30 +131,6 @@ export const androidPlaygroundPlatform = definePlaygroundPlatform<
               defaultValue: targets.find((target) => target.isDefault)?.id,
               placeholder: 'Select a connected Android device',
             },
-            {
-              key: 'journeyEngine',
-              label: 'Journey engine',
-              type: 'segmented',
-              required: true,
-              defaultValue: 'hybrid',
-              options: [
-                {
-                  label: 'Hybrid',
-                  value: 'hybrid',
-                  description: 'Android CLI first, Midscene fallback',
-                },
-                {
-                  label: 'Android CLI',
-                  value: 'android-cli',
-                  description: 'Deterministic UI Tree execution only',
-                },
-                {
-                  label: 'Midscene',
-                  value: 'midscene',
-                  description: 'Original visual AI execution',
-                },
-              ],
-            },
           ],
           targets,
         };
@@ -185,27 +149,17 @@ export const androidPlaygroundPlatform = definePlaygroundPlatform<
           );
         }
 
-        const selectedJourneyEngine = input?.journeyEngine;
-        journeyEngine =
-          selectedJourneyEngine === 'midscene' ||
-          selectedJourneyEngine === 'android-cli' ||
-          selectedJourneyEngine === 'hybrid'
-            ? selectedJourneyEngine
-            : 'hybrid';
-
         const activeJourneyRuns = new Map<string, AbortController>();
         const connectAgent = async () => {
           const device = new AndroidDevice(deviceId, {
             customActions: createJourneyPlaygroundActions({
-              getAgent: () => activeAgent,
-              getDefaultEngine: () => journeyEngine,
+              getDeviceId: () => deviceId,
               getRecordingEndpoint: () => `http://127.0.0.1:${scrcpyPort}`,
               activeRuns: activeJourneyRuns,
             }),
           });
           await device.connect();
           const agent = new AndroidAgent(device);
-          activeAgent = agent;
           return agent;
         };
 
@@ -233,13 +187,7 @@ export const androidPlaygroundPlatform = definePlaygroundPlatform<
           metadata: {
             deviceId,
             scrcpyPort,
-            journeyEngine,
-            journeyActions: [
-              'CompileJourney',
-              'ValidateJourney',
-              'RunJourney',
-              'CancelJourney',
-            ],
+            journeyActions: ['ValidateJourney', 'RunJourney', 'CancelJourney'],
           },
         };
       },

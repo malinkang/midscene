@@ -27,7 +27,6 @@ export class JourneyReportSession {
   constructor(
     private readonly journey: JourneyCase,
     reportPath: string,
-    private readonly engine: string,
   ) {
     this.generator = new ReportGenerator({
       reportPath,
@@ -86,12 +85,7 @@ export class JourneyReportSession {
         }
         return {
           taskId: step.id,
-          type:
-            step.kind === 'assert'
-              ? 'Insight'
-              : step.kind === 'midscene'
-                ? 'Planning'
-                : 'Action Space',
+          type: step.kind === 'assert' ? 'Insight' : 'Action Space',
           subType: `Journey ${step.kind}`,
           status:
             stepResult.status === 'PASSED'
@@ -101,7 +95,7 @@ export class JourneyReportSession {
                 : 'skipped',
           param: {
             instruction: reportedStep.originalInstruction,
-            requestedEngine: this.engine,
+            requestedEngine: 'android-cli',
             compiledStep: reportedStep,
           },
           output: stepResult,
@@ -109,19 +103,9 @@ export class JourneyReportSession {
             engineUsed: stepResult.engineUsed,
             matchedBy: stepResult.matchedBy,
             commands: stepResult.commands,
-            aiUsage: stepResult.aiUsage,
             failureReason: stepResult.failureReason,
           },
           errorMessage: stepResult.failureReason,
-          usage: stepResult.aiUsage
-            ? {
-                prompt_tokens: stepResult.aiUsage.promptTokens,
-                completion_tokens: stepResult.aiUsage.completionTokens,
-                total_tokens: stepResult.aiUsage.totalTokens,
-                cached_input: stepResult.aiUsage.cachedInputTokens,
-                time_cost: stepResult.aiUsage.timeCostMs,
-              }
-            : undefined,
           recorder,
           timing: {
             start: stepResult.startedAt,
@@ -147,8 +131,8 @@ export class JourneyReportSession {
       },
       {
         journey_id: this.journey.id,
-        journey_source: this.journey.source.path,
-        journey_engine: this.engine,
+        journey_source: this.journey.sourcePath,
+        journey_engine: 'android-cli',
       },
     );
   }

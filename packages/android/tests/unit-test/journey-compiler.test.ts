@@ -1,15 +1,8 @@
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
-  type JourneyAICompiler,
   JourneyCaseSchema,
   compileJourney,
-  getJourneyArtifactPath,
   parseJourneyXml,
-  validateJourneyArtifact,
-  writeJourneyArtifact,
 } from '../../src/journey';
 
 const XML = `
@@ -17,41 +10,41 @@ const XML = `
   <description>Checks deterministic compilation.</description>
   <actions>
     <action>Launch the Daily Earn app.</action>
-    <action>Tap the Wallet tab in the bottom navigation.</action>
-    <action>Verify that the page shows Available Balance or Cash Out.</action>
-    <action>Verify that the progress bar is not visually clipped.</action>
+    <action type="tap" by="text" target="Wallet" evidence="true">Tap the Wallet tab.</action>
+    <action type="assert" mode="visibleAny" values="Available Balance|Cash Out">Verify Wallet content.</action>
+    <action type="assert" mode="withinScreen" by="resourceId" target="progress">Verify that the progress bar is not visually clipped.</action>
   </actions>
 </journey>`;
 
 describe('Android Journey compiler', () => {
-  it('parses XML and compiles deterministic steps before one batched AI fallback', async () => {
+  it('parses XML attributes into deterministic in-memory steps', () => {
     const parsed = parseJourneyXml(XML, '/repo/journeys/core.xml');
-    const aiCompiler = vi.fn<JourneyAICompiler>(async (actions) => ({
-      steps: actions.map((action) => ({
-        id: action.id,
-        originalInstruction: action.instruction,
-        kind: 'midscene' as const,
-        timeoutMs: 15_000,
-        destructive: false,
-        sensitive: false,
-        evidence: true,
-      })),
-    }));
-    const result = await compileJourney(parsed, { aiCompiler });
+    const result = compileJourney(parsed);
 
+    expect(parsed.actions[1].attributes).toMatchObject({
+      type: 'tap',
+      by: 'text',
+      target: 'Wallet',
+    });
+    expect(result.sourcePath).toBe('/repo/journeys/core.xml');
     expect(result.steps.map((step) => step.kind)).toEqual([
       'launch',
       'tap',
       'assert',
-      'midscene',
+      'assert',
     ]);
-    expect(result.steps[1].selector?.value).toBe('Wallet');
+    expect(result.steps[1].selector).toEqual({
+      strategy: 'text',
+      value: 'Wallet',
+    });
     expect(result.steps[2].assertion?.values).toEqual([
       'Available Balance',
       'Cash Out',
     ]);
-    expect(aiCompiler).toHaveBeenCalledTimes(1);
-    expect(aiCompiler.mock.calls[0][0]).toHaveLength(1);
+    expect(result.steps[3].assertion).toMatchObject({
+      mode: 'withinScreen',
+      selector: { strategy: 'resourceId', value: 'progress' },
+    });
   });
 
   it('rejects malformed XML', () => {
@@ -60,34 +53,55 @@ describe('Android Journey compiler', () => {
     );
   });
 
-  it('rejects a stale checked-in artifact after source changes', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'midscene-journey-'));
-    const sourcePath = path.join(root, 'core.xml');
-    const compiledDir = path.join(root, 'compiled');
-    await writeFile(sourcePath, XML, 'utf8');
-    const parsed = parseJourneyXml(XML, sourcePath);
-    const artifact = await compileJourney(parsed);
-    const artifactPath = getJourneyArtifactPath(sourcePath, root, compiledDir);
-    await writeJourneyArtifact(artifactPath, artifact);
-    await expect(
-      validateJourneyArtifact(sourcePath, artifactPath),
-    ).resolves.toBeTruthy();
-
-    await writeFile(sourcePath, XML.replace('Wallet', 'Tasks'), 'utf8');
-    await expect(
-      validateJourneyArtifact(sourcePath, artifactPath),
-    ).rejects.toThrow(/Stale compiled Journey artifact/);
-    expect(JSON.parse(await readFile(artifactPath, 'utf8')).source.sha256).toBe(
-      artifact.source.sha256,
+  it('rejects unsupported natural-language instructions during validation', () => {
+    const parsed = parseJourneyXml(
+      `<journey name="Visual"><actions>
+        <action>Verify that the colors match the design.</action>
+      </actions></journey>`,
+      'visual.journey.xml',
+    );
+    expect(() => compileJourney(parsed)).toThrow(
+      /unsupported instruction.*deterministic XML action attributes/i,
     );
   });
 
-  it('rejects path traversal ids in checked Journey IR', () => {
+  it('rejects unknown attributes and invalid selector regular expressions', () => {
+    const unknown = parseJourneyXml(
+      `<journey name="Unknown"><actions>
+        <action type="tap" by="text" target="Wallet" shell="rm">Tap Wallet.</action>
+      </actions></journey>`,
+      'unknown.journey.xml',
+    );
+    expect(() => compileJourney(unknown)).toThrow(
+      /unknown action attribute.*shell/i,
+    );
+
+    const regex = parseJourneyXml(
+      `<journey name="Regex"><actions>
+        <action type="tap" by="textRegex" target="[">Tap an amount.</action>
+      </actions></journey>`,
+      'regex.journey.xml',
+    );
+    expect(() => compileJourney(regex)).toThrow(/invalid textRegex/i);
+  });
+
+  it('rejects assertions without deterministic targets', () => {
+    const parsed = parseJourneyXml(
+      `<journey name="Assertion"><actions>
+        <action type="assert" mode="visibleAny">Verify content.</action>
+      </actions></journey>`,
+      'assertion.journey.xml',
+    );
+    expect(() => compileJourney(parsed)).toThrow(
+      /visibleAny assertions require selector or values/,
+    );
+  });
+
+  it('rejects path traversal ids in runtime Journey data', () => {
     expect(() =>
       JourneyCaseSchema.parse({
-        schemaVersion: 1,
-        compilerVersion: '1.0.0',
-        source: { path: 'core.xml', sha256: 'a'.repeat(64) },
+        schemaVersion: 2,
+        sourcePath: 'core.xml',
         id: '../outside',
         name: 'Unsafe',
         steps: [
@@ -102,27 +116,15 @@ describe('Android Journey compiler', () => {
     ).toThrow(/safe artifact id/);
   });
 
-  it('does not let AI downgrade destructive or sensitive safety flags', async () => {
+  it('does not let explicit attributes downgrade inferred safety flags', () => {
     const parsed = parseJourneyXml(
       `<journey name="Safety"><actions>
-        <action>Confirm withdrawal using the primary action.</action>
-        <action>Fill the password field with the configured test credential.</action>
+        <action type="tap" by="text" target="Confirm" destructive="false">Confirm withdrawal using the primary action.</action>
+        <action type="input" by="text" target="Password" input="test-value" sensitive="false">Fill the password field with the configured test credential.</action>
       </actions></journey>`,
       '/repo/journeys/safety.xml',
     );
-    const aiCompiler = vi.fn<JourneyAICompiler>(async (actions) => ({
-      steps: actions.map((action) => ({
-        id: action.id,
-        originalInstruction: action.instruction,
-        kind: 'midscene' as const,
-        timeoutMs: 15_000,
-        destructive: false,
-        sensitive: false,
-        evidence: false,
-      })),
-    }));
-
-    const result = await compileJourney(parsed, { aiCompiler });
+    const result = compileJourney(parsed);
 
     expect(result.steps[0].destructive).toBe(true);
     expect(result.steps[1].sensitive).toBe(true);

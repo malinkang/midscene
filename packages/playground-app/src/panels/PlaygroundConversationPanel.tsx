@@ -138,12 +138,6 @@ export function PlaygroundConversationPanel({
               <JourneyPanel
                 playgroundSDK={state.playgroundSDK}
                 serverUrl={serverUrl}
-                defaultEngine={
-                  state.runtimeInfo?.metadata?.journeyEngine === 'midscene' ||
-                  state.runtimeInfo?.metadata?.journeyEngine === 'android-cli'
-                    ? state.runtimeInfo.metadata.journeyEngine
-                    : 'hybrid'
-                }
               />
             ) : null}
             <UniversalPlayground

@@ -1,128 +1,131 @@
 # Android Journey 执行器
 
-Android Journey 执行器保留自然语言 Journey XML 作为唯一编写入口，同时增加可审查的中间表示（IR）、确定性的 Android CLI 执行、单步骤 Midscene 回退、Playground 控制和 Midscene HTML 报告。
+Android Journey 执行器只使用 `*.journey.xml` 作为测试配置。运行时通过固定规则把
+XML 解析成经过 Schema 校验的内存步骤，再使用 Android CLI 和参数化 ADB 命令
+执行。整个 Journey 校验和运行过程不调用 Midscene AI、Codex 或其他模型，也不
+生成 YAML 或 compiled JSON。
+
+Midscene 继续提供 Playground 真机画面、运行与停止控制、截图、scrcpy 录屏以及
+HTML/JSON 报告。
 
 ## 执行模型
 
 ```mermaid
 flowchart LR
-  XML["Journey XML"] --> Compile["开发机显式编译"]
-  Compile --> IR["已审查 JSON IR"]
-  XML --> Validate["CI 校验 hash 和版本"]
-  IR --> Validate
-  Validate --> Runner["Journey Runner"]
-  Runner --> CLI["Android CLI 与 ADB"]
-  Runner --> AI["Midscene 视觉 Agent"]
-  CLI --> Report["HTML、JSON、截图、MP4"]
-  AI --> Report
+  XML["Journey XML"] --> Parser["确定性解析器"]
+  Parser --> Validate["Schema 与 selector 校验"]
+  Validate --> Runner["Android Journey Runner"]
+  Runner --> Layout["android layout"]
+  Runner --> ADB["参数化 ADB"]
+  Runner --> Evidence["截图与 scrcpy MP4"]
+  Runner --> Report["Midscene HTML 与 JSON 报告"]
 ```
-
-支持三种引擎：
-
-- `android-cli`：使用 Android UI Tree 和参数化 ADB 命令，运行时不调用模型。
-- `midscene`：每一步都使用原有 Midscene 视觉 Agent。
-- `hybrid`：先尝试 Android CLI，仅对当前无法确定执行的步骤回退 Midscene，不会切换后续步骤的引擎。
-
-默认使用 `hybrid`。零 Token 基线以及误点风险高于测试失败风险的流程，应使用严格 `android-cli`。
 
 ## 前置条件
 
 - ADB 能看到状态为 `device` 的已授权设备。
-- 使用确定性执行时已安装 `android` CLI。
-- 已构建或安装 `midscene-android`。
-- 只有编译或运行可能使用 Midscene 时才需要配置多模态模型。
-- 需要 MP4 证据时已安装录屏 sidecar 和 ffmpeg。
+- 已安装或构建 `android` CLI 与 `midscene-android`。
+- 需要 MP4 证据时已启动录屏 sidecar，并安装 ffmpeg。
+- Journey 校验和执行不需要模型 API Key 或模型配置。
 
-## 项目配置
-
-在项目根目录创建 `midscene.journey.yml`：
-
-```yaml
-source:
-  root: app/src/journeysTest
-  files:
-    - "*.journey.xml"
-
-compile:
-  useAI: true
-
-execution:
-  engine: hybrid
-  compiledDir: app/src/journeysTest/compiled
-  fallback: step
-  packageName: com.example.app
-  activity: .MainActivity
-  apk: app/build/outputs/apk/debug/app-debug.apk
-  installMode: once
-  timeoutMs: 15000
-  allowDestructive: false
-  maxAiTokensPerStep: 20000
-  maxAiTokensPerJourney: 120000
-
-report:
-  output: build/midscene-journeys
-  screenshots: failure-and-key-steps
-  recordVideo: true
-  recordingEndpoint: http://127.0.0.1:5801
-```
-
-Playground 会话使用的所有路径都必须位于 `MIDSCENE_JOURNEY_ROOT` 下，包括配置文件、`source.root`、`compiledDir`、`report.output`、APK、glob 匹配结果以及经过符号链接解析后的真实路径。
-
-## 编写与编译 Journey
+## 编写 Journey
 
 ```xml
 <journey name="Wallet smoke">
   <description>Checks deterministic navigation.</description>
   <actions>
-    <action>Launch the Example app.</action>
-    <action>Tap the Wallet tab.</action>
-    <action>Verify that Available Balance or Cash Out is visible.</action>
+    <action type="launch">Launch the app.</action>
+    <action type="tap" by="text" target="Wallet">Tap Wallet.</action>
+    <action type="assert" mode="visibleAny" values="Balance|Cash Out">
+      Verify Wallet content.
+    </action>
+    <action type="assert" mode="withinScreen" by="resourceId" target="progress">
+      Verify the progress indicator is not clipped.
+    </action>
   </actions>
 </journey>
 ```
 
-只在可信开发机或通过 Playground 显式操作进行编译：
+常见 launch、tap、input、press、swipe、wait 和 assert 语句可由固定规则推断。
+无法覆盖的指令必须在同一个 `<action>` 上补充显式属性；不支持的指令会在校验
+阶段直接失败。
+
+| 属性 | 取值或含义 |
+| --- | --- |
+| `type` | `launch`、`tap`、`input`、`press`、`swipe`、`assert`、`wait` |
+| `by` | `resourceId`、`contentDescription`、`text`、`textContains`、`textRegex`、`className` |
+| `target` | selector 值 |
+| `ordinal` | 从 0 开始的匹配序号；有意使用非唯一 selector 时必须填写 |
+| `mode` | `appAlive`、`visibleAny`、`visibleAll`、`notVisible`、`withinScreen` |
+| `values` | 用 `|` 分隔的断言值 |
+| `input` | 输入文本；禁止提交真实凭据 |
+| `key` | `back`、`home`、`recent` |
+| `direction` | `up`、`down`、`left`、`right` |
+| `durationMs`、`timeoutMs` | 正整数毫秒 |
+| `optional` | 仅在 selector 不存在时跳过 |
+| `destructive` | 需要显式授权破坏性执行 |
+| `sensitive` | 报告脱敏并关闭该步骤截图 |
+| `evidence` | 按截图策略保留成功步骤的前后截图 |
+
+显式属性优先于普通自然语言推断，但不能降低从指令中识别出的 `destructive` 或
+`sensitive` 标记。
+
+## 校验与运行
 
 ```bash
-midscene-android journey compile --config midscene.journey.yml
+midscene-android journey validate \
+  --journeyDir app/src/journeysTest \
+  --source "*.journey.xml"
+
+midscene-android journey run \
+  --journeyDir app/src/journeysTest \
+  --source "*.journey.xml" \
+  --deviceId DEVICE_SERIAL \
+  --apk app/build/outputs/apk/debug/app-debug.apk \
+  --packageName com.example.app \
+  --activity .MainActivity \
+  --installMode once \
+  --reportOutput build/midscene-journeys \
+  --screenshots failure-and-key-steps \
+  --recordVideo true \
+  --recordingEndpoint http://127.0.0.1:5801
 ```
 
-编译器先处理 launch、tap、input、press、swipe、wait 和 assert 等确定性语法，再按配置使用模型处理剩余自然语言。JSON IR 会记录 XML SHA-256、Schema 版本、编译器版本、selector、安全标记和是否使用 AI 编译。
-
-XML 与 IR 必须一起审查和提交。CI 只能校验并运行，不能隐式重新编译：
-
-```bash
-midscene-android journey validate --config midscene.journey.yml
-midscene-android journey run --config midscene.journey.yml --engine hybrid
-```
-
-XML 改动、编译器版本变化、IR 格式损坏或源码路径越界都会导致校验失败。
+`--source` 支持逗号分隔的 glob。`installMode` 可选 `once`、`perJourney` 或
+`never`。只有允许执行已审查破坏性步骤的 protected Job 才能设置
+`--allowDestructive true`。
 
 ## 确定性 selector
 
-IR 支持 `resourceId`、`contentDescription`、精确文本、`textContains`、class、ordinal 和有序备选 selector。Android CLI 读取 `android layout --pretty` 并规范化 UI Tree，要求目标唯一且可见；没有 ordinal 的多节点匹配会直接失败，不会随机点击。
+Runner 读取 `android layout --pretty` 并规范化 UI Tree，要求目标唯一且可见。
+多节点匹配未提供 `ordinal` 会立即失败。`optional="true"` 只会把 `NOT_FOUND`
+转成 `SKIPPED`；歧义、ordinal 越界、非法正则和命令错误仍然失败。
 
-点击前 Runner 会读取 `adb shell wm size`，拒绝负坐标、零尺寸和超出真实屏幕的节点边界。命令通过 `execFile` 参数数组执行，IR 不允许携带任意 shell 命令。
+点击前会使用 `adb shell wm size` 校验节点边界，拒绝负坐标、零尺寸和屏幕外
+目标。`withinScreen` 使用同一套边界校验，但不会点击。所有进程调用都使用参数
+数组，XML 不能注入 shell 命令。
 
 ## 安全与隐私
 
-- 支付、提现、购买、删除等操作会标记为 `destructive`，只有已审查 IR 且显式开启 `execution.allowDestructive: true`（或对应 CLI 参数）时才能执行。
-- 凭据和隐私输入会标记为 `sensitive`。live status、JSON 和 HTML 报告会脱敏输入值、指令、匹配节点、错误细节和命令，禁用 before、after、failure 三类截图，并禁止回退到 Midscene 视觉 Agent。
-- AI 编译结果不能降低由源指令判定出的安全标记。
-- 不要把真实密码、Token、支付信息或生产凭据写入 XML、IR、配置、报告或仓库。设备账号状态应在测试外准备，并使用可重置测试账号。
-- 配置 `maxAiTokensPerStep` 和 `maxAiTokensPerJourney`。实测用量超限会让步骤失败并写入报告；整条 Journey 预算耗尽后不会再启动新的 AI 步骤。
+- 破坏性步骤默认拒绝，必须由运行参数显式授权。
+- 敏感步骤会脱敏指令、输入、匹配节点、命令和详细错误，并禁用 before、after、
+  failure 三类截图。
+- 禁止把真实密码、Token、支付信息或生产凭据写入 Journey XML、报告或仓库。
+  设备登录状态应在测试外准备，并使用可重置测试账号。
+- Playground 的 Journey、APK、报告目录及符号链接解析后的真实路径都必须位于
+  `MIDSCENE_JOURNEY_ROOT` 下。
 
 ## Playground
 
-以项目目录作为允许根目录启动 Android Playground：
-
 ```bash
 MIDSCENE_JOURNEY_ROOT="$PWD" \
-MIDSCENE_JOURNEY_CONFIG=midscene.journey.yml \
+MIDSCENE_JOURNEY_DIR=app/src/journeysTest \
+MIDSCENE_JOURNEY_PACKAGE_NAME=com.example.app \
 midscene-android-playground
 ```
 
-选择 ADB 设备后，Journey 面板可以编译、校验、运行、停止测试，并选择 `Hybrid`、`CLI` 或 `AI`。面板显示实时步骤状态并提供报告入口。scrcpy 预览与测试执行相互独立；取消会先中止活动 Journey，再重建 Android Agent。
+选择 ADB 设备后，Journey 面板只需要目录和 source glob，可以校验、运行、停止、
+查看实时步骤并打开报告。面板不再提供 Journey 模型或引擎控件。
 
 无头 CI 录屏不需要打开浏览器：
 
@@ -130,30 +133,22 @@ midscene-android-playground
 MIDSCENE_JOURNEY_ROOT="$PWD" midscene-android-recording-sidecar
 ```
 
-Runner 在 Journey 开始时启动录屏，并在最外层清理逻辑中停止录屏；即使状态回调或报告更新异常，也会执行收尾。录屏失败只会显示为 unavailable，不改变功能测试结果。
+Runner 会在最外层清理逻辑中停止录屏。录屏失败会显示 unavailable，但不会改变
+功能步骤结果。
 
-## CI 迁移
+## CI 产物
 
-1. 直接复用现有 Journey XML，不需要改写成 Midscene YAML。
-2. 在开发机编译并审查 IR。
-3. 先增加严格 `android-cli` 基线，证明启动流程不依赖模型。
-4. 在现有真机资源锁上增加非阻塞 `hybrid` shadow job。
-5. Device Host 固定到 fork 的精确 commit，每次运行前校验。
-6. 至少连续比较三次完整流水线的新旧结果。
-7. 稳定一个发布周期后再切换正式 Runner；破坏性流程始终保留在 protected 显式任务中。
-
-将 `journey-summary.json`、每条 Journey 的 HTML、截图目录和 MP4 发布为 Artifact 或静态报告。报告会逐步展示请求引擎、实际引擎、selector 证据、脱敏命令、耗时、AI 用量、失败原因和视频时间点。
+建议发布 `journey-summary.json`、`journey-live-status.json`、每条 Journey 的
+HTML、截图目录和 MP4。报告包含 selector 证据、脱敏命令、耗时、失败原因和步骤
+对应的视频时间点。
 
 ## 故障排查
 
 | 现象 | 检查 | 处理方式 |
 | --- | --- | --- |
-| Stale compiled artifact | XML SHA 或编译器版本不一致 | 本地重新编译，审查 diff，并一起提交 XML 和 IR |
+| Unsupported instruction | action 没有固定语法或显式属性 | 增加 `type` 和该动作所需属性 |
 | 找不到节点或匹配多个节点 | 查看 `android layout --pretty` | 优先使用 resource id/content description，或增加已审查 ordinal |
-| 节点边界超出屏幕 | 对比 layout bounds 与 `adb shell wm size` | 修复设备缩放或页面状态，不要用裸坐标绕过保护 |
-| Midscene agent is required | `hybrid`/`midscene` 遇到视觉步骤 | 配置模型和已连接 Agent，或把步骤改为确定性表达 |
-| Token budget exceeded | 查看报告中的 `aiUsage` | 改善 selector、减少视觉步骤，或审慎调整预算 |
-| Recording unavailable | 查看 sidecar 日志、ffmpeg、scrcpy 和设备授权 | 恢复 sidecar；没有视频时功能结果仍有效 |
+| 节点边界超出屏幕 | 对比 layout bounds 与 `adb shell wm size` | 修复设备状态或缩放，不要用裸坐标绕过保护 |
+| Recording unavailable | 检查 sidecar、ffmpeg、scrcpy 和设备授权 | 恢复录屏；没有视频时功能结果仍有效 |
 | 截图黑屏 | 检查锁屏和安全窗口 | 唤醒并解锁设备；安全页面无法可靠截图 |
-| 配置路径被拒绝 | 嵌套路径或符号链接离开根目录 | 把源码、APK、IR 和输出移回项目根目录下 |
-| Device Host commit mismatch | 对比期望值和 `git rev-parse HEAD` | 部署并构建固定 fork commit 后重跑 CI |
+| 路径被拒绝 | 路径或符号链接离开 `MIDSCENE_JOURNEY_ROOT` | 把 Journey、APK 或输出移到允许根目录下 |
