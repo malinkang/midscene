@@ -1,0 +1,199 @@
+# Android Journey runner
+
+The Android Journey runner keeps natural-language Journey XML as the authored
+test source while adding a reviewable intermediate representation (IR),
+deterministic Android CLI execution, per-step Midscene fallback, Playground
+controls, and Midscene HTML reports.
+
+## Execution model
+
+```mermaid
+flowchart LR
+  XML["Journey XML"] --> Compile["Compile on a developer machine"]
+  Compile --> IR["Checked JSON IR"]
+  XML --> Validate["Hash and version validation in CI"]
+  IR --> Validate
+  Validate --> Runner["Journey runner"]
+  Runner --> CLI["Android CLI and ADB"]
+  Runner --> AI["Midscene visual agent"]
+  CLI --> Report["HTML, JSON, screenshots, MP4"]
+  AI --> Report
+```
+
+There are three engines:
+
+- `android-cli` uses the Android UI tree and parameterized ADB commands. It
+  does not call a model at runtime.
+- `midscene` uses the original visual Midscene agent for every step.
+- `hybrid` tries Android CLI first and falls back to Midscene for only the
+  unsupported step. It never changes the engine for the rest of the Journey.
+
+`hybrid` is the default. Use strict `android-cli` for a zero-token baseline and
+for flows where a wrong click is riskier than a failed test.
+
+## Prerequisites
+
+- ADB can see an authorized device with state `device`.
+- The `android` CLI is installed when using deterministic execution.
+- `midscene-android` is built or installed.
+- A multimodal model is configured only when compilation or runtime may use
+  Midscene.
+- The recording sidecar and ffmpeg are available when MP4 evidence is enabled.
+
+## Project configuration
+
+Create `midscene.journey.yml` in the project root:
+
+```yaml
+source:
+  root: app/src/journeysTest
+  files:
+    - "*.journey.xml"
+
+compile:
+  useAI: true
+
+execution:
+  engine: hybrid
+  compiledDir: app/src/journeysTest/compiled
+  fallback: step
+  packageName: com.example.app
+  activity: .MainActivity
+  apk: app/build/outputs/apk/debug/app-debug.apk
+  installMode: once
+  timeoutMs: 15000
+  allowDestructive: false
+  maxAiTokensPerStep: 20000
+  maxAiTokensPerJourney: 120000
+
+report:
+  output: build/midscene-journeys
+  screenshots: failure-and-key-steps
+  recordVideo: true
+  recordingEndpoint: http://127.0.0.1:5801
+```
+
+All paths in a Playground session must resolve below
+`MIDSCENE_JOURNEY_ROOT`. This includes the config itself, `source.root`,
+`compiledDir`, `report.output`, the APK, source glob matches, and paths reached
+through symbolic links.
+
+## Author and compile a Journey
+
+```xml
+<journey name="Wallet smoke">
+  <description>Checks deterministic navigation.</description>
+  <actions>
+    <action>Launch the Example app.</action>
+    <action>Tap the Wallet tab.</action>
+    <action>Verify that Available Balance or Cash Out is visible.</action>
+  </actions>
+</journey>
+```
+
+Compile only on a trusted developer machine or by an explicit Playground
+action:
+
+```bash
+midscene-android journey compile --config midscene.journey.yml
+```
+
+The compiler handles deterministic launch, tap, input, press, swipe, wait, and
+assert patterns first. It may use the configured model for unresolved text.
+The resulting JSON records the XML SHA-256, schema version, compiler version,
+selectors, safety flags, and whether compilation used AI.
+
+Review and commit XML and IR together. CI must never recompile implicitly:
+
+```bash
+midscene-android journey validate --config midscene.journey.yml
+midscene-android journey run --config midscene.journey.yml --engine hybrid
+```
+
+Validation fails when XML changes, the compiler version changes, a checked IR
+file is malformed, or a source path escapes its configured root.
+
+## Deterministic selectors
+
+The IR supports `resourceId`, `contentDescription`, exact text,
+`textContains`, class name, ordinal selection, and ordered alternatives.
+Android CLI reads `android layout --pretty`, normalizes the tree, and requires
+a unique visible match. Multiple matches without an ordinal fail closed.
+
+Before tapping, the runner reads `adb shell wm size` and rejects negative,
+zero-sized, or out-of-screen node bounds. Commands run through `execFile`; IR
+cannot contain arbitrary shell commands.
+
+## Safety and privacy
+
+- Payment, withdrawal, purchase, deletion, and similar actions are marked
+  `destructive`. They require both checked IR and
+  `execution.allowDestructive: true` (or the equivalent CLI flag).
+- Credential and private-input actions are marked `sensitive`. Their input,
+  instruction, matched node, error details, and commands are redacted from
+  live state and reports. Before, after, and failure screenshots are disabled,
+  and a sensitive step cannot fall back to the visual Midscene agent.
+- AI output cannot lower a safety flag derived from the source instruction.
+- Do not put real passwords, tokens, payment data, or production credentials
+  in XML, IR, configuration, reports, or source control. Prepare device account
+  state out of band and use resettable test accounts.
+- Set `maxAiTokensPerStep` and `maxAiTokensPerJourney`. A measured overrun fails
+  the step and appears in the report; a new AI step does not start after the
+  Journey budget is exhausted.
+
+## Playground
+
+Start Android Playground with the project as its allowed root:
+
+```bash
+MIDSCENE_JOURNEY_ROOT="$PWD" \
+MIDSCENE_JOURNEY_CONFIG=midscene.journey.yml \
+midscene-android-playground
+```
+
+After selecting an ADB device, the Journey panel can compile, validate, run,
+or stop a suite and select `Hybrid`, `CLI`, or `AI`. It displays live step
+state and opens generated reports. The scrcpy preview remains independent from
+execution, and cancellation aborts active Journey actions before recreating
+the Android agent.
+
+For headless CI recording, run the sidecar without opening a browser:
+
+```bash
+MIDSCENE_JOURNEY_ROOT="$PWD" midscene-android-recording-sidecar
+```
+
+The runner starts recording with the Journey and stops it in an outer cleanup
+path even if a status callback or report update fails. Recording failure is
+reported as unavailable and does not change the functional test result.
+
+## CI migration
+
+1. Copy existing Journey XML without rewriting it as Midscene YAML.
+2. Compile and review IR locally.
+3. Add a strict `android-cli` baseline that proves model-independent launch.
+4. Add a non-blocking `hybrid` shadow job on the existing real-device lock.
+5. Pin the Device Host checkout to an exact fork commit and verify it before
+   every run.
+6. Compare the old and new results for at least three complete pipelines.
+7. Promote the new runner only after one stable release cycle; keep destructive
+   flows in a protected, explicit job.
+
+Publish `journey-summary.json`, per-Journey HTML, screenshot directories, and
+MP4 files as artifacts or a static report site. The report shows the requested
+and actual engines, selector evidence, sanitized commands, durations, AI usage,
+failure reason, and video timestamp per step.
+
+## Troubleshooting
+
+| Symptom | Check | Resolution |
+| --- | --- | --- |
+| Stale compiled artifact | XML SHA or compiler version differs | Recompile locally, review the diff, and commit XML plus IR |
+| No visible node or multiple matches | Inspect `android layout --pretty` | Prefer resource id/content description or add a reviewed ordinal |
+| Node bounds outside screen | Compare layout bounds with `adb shell wm size` | Fix device scaling/state; do not bypass the guard with raw coordinates |
+| Midscene agent is required | A visual step ran in `hybrid`/`midscene` | Configure the model and connected agent, or rewrite the step deterministically |
+| Token budget exceeded | Open step `aiUsage` in the report | Improve selectors, reduce visual steps, or deliberately adjust the reviewed budget |
+| Recording unavailable | Check sidecar log, ffmpeg, scrcpy, and device authorization | Restore the sidecar; functional results remain valid without video |
+| Black screenshot | Inspect device lock screen and secure-window behavior | Wake/unlock the device; secure surfaces cannot be captured reliably |
+| Config path rejected | A nested path or symlink leaves `MIDSCENE_JOURNEY_ROOT` | Move source, APK, compiled IR, and output below the project root |
+| Device Host commit mismatch | Compare expected and actual `git rev-parse HEAD` | Deploy and build the pinned fork commit before rerunning CI |

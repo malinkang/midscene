@@ -8,6 +8,7 @@ export type {
   DeviceSize,
 } from './DeviceInteractionLayer';
 export { PlaygroundConversationPanel } from './panels/PlaygroundConversationPanel';
+export { JourneyPanel } from './panels/JourneyPanel';
 export type { PlaygroundAppProps } from './PlaygroundApp';
 export type { PlaygroundPreviewProps } from './PlaygroundPreview';
 export type { PlaygroundConversationPanelProps } from './panels/PlaygroundConversationPanel';

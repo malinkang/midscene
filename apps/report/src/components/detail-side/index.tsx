@@ -496,7 +496,32 @@ const DetailSide = (): JSX.Element => {
   });
 
   let taskInput: JSX.Element | null = null;
-  if (task?.type === 'Planning') {
+  const isJourneyTask = Boolean(task?.subType?.startsWith('Journey '));
+  if (isJourneyTask) {
+    const journeyParam = task?.param as
+      | {
+          instruction?: string;
+          requestedEngine?: string;
+          compiledStep?: unknown;
+        }
+      | undefined;
+    taskInput = MetaKV({
+      data: [
+        {
+          key: 'instruction',
+          content: journeyParam?.instruction || '',
+        },
+        {
+          key: 'requested engine',
+          content: journeyParam?.requestedEngine || '',
+        },
+        {
+          key: 'compiled step',
+          content: JSON.stringify(journeyParam?.compiledStep, undefined, 2),
+        },
+      ],
+    });
+  } else if (task?.type === 'Planning') {
     const planningTask = task as ExecutionTaskPlanning;
     const isPageContextFrozen = Boolean((task?.uiContext as any)?._isFrozen);
 
@@ -671,6 +696,43 @@ const DetailSide = (): JSX.Element => {
   let outputDataContent = null;
   const actions = (task as ExecutionTaskPlanning)?.output?.actions;
 
+  if (isJourneyTask && task?.output) {
+    const journeyResult = task.output as Record<string, unknown>;
+    const videoPath =
+      typeof journeyResult.videoPath === 'string'
+        ? journeyResult.videoPath
+        : undefined;
+    const videoTimestamp =
+      typeof journeyResult.videoTimestampMs === 'number'
+        ? journeyResult.videoTimestampMs / 1000
+        : 0;
+    outputDataContent = (
+      <>
+        {videoPath ? (
+          <Card
+            liteMode={true}
+            title="Journey video"
+            content={
+              <video
+                controls
+                preload="metadata"
+                src={`${videoPath}#t=${videoTimestamp.toFixed(3)}`}
+                style={{ width: '100%', maxHeight: 360 }}
+              >
+                <track kind="captions" />
+              </video>
+            }
+          />
+        ) : null}
+        <Card
+          liteMode={true}
+          title="Journey step result"
+          content={kv(journeyResult)}
+        />
+      </>
+    );
+  }
+
   // Prepare error content separately (can coexist with elements)
   let errorContent: JSX.Element | null = null;
   if (task?.error || task?.errorMessage) {
@@ -708,7 +770,9 @@ const DetailSide = (): JSX.Element => {
     );
   }
 
-  if (elements?.length) {
+  if (isJourneyTask) {
+    // Journey output is rendered above as deterministic execution evidence.
+  } else if (elements?.length) {
     const elementsContent = elements.map((element, idx) => {
       const ifHighlight = false; // highlightElements.includes(element);
       const highlightColor = ifHighlight

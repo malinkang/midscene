@@ -563,7 +563,13 @@ export type ExecutionTask<
       : unknown
   > & {
     taskId: string;
-    status: 'pending' | 'running' | 'finished' | 'failed' | 'cancelled';
+    status:
+      | 'pending'
+      | 'running'
+      | 'finished'
+      | 'failed'
+      | 'cancelled'
+      | 'skipped';
     /**
      * Optional feedback produced by a task for the next planning round.
      * This is execution metadata, not part of the action return value.

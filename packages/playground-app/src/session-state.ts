@@ -65,7 +65,7 @@ function resolveSessionFieldValue(
     return existingValue;
   }
 
-  if (field.type === 'select') {
+  if (field.type === 'select' || field.type === 'segmented') {
     return field.defaultValue ?? field.options?.[0]?.value ?? '';
   }
 

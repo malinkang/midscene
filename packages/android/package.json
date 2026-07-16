@@ -44,24 +44,25 @@
   "dependencies": {
     "@midscene/core": "workspace:*",
     "@midscene/shared": "workspace:*",
+    "@xmldom/xmldom": "0.8.13",
     "@yume-chan/adb": "2.5.1",
     "@yume-chan/adb-scrcpy": "2.3.2",
     "@yume-chan/adb-server-node-tcp": "2.5.2",
     "@yume-chan/scrcpy": "2.3.0",
     "@yume-chan/stream-extra": "2.1.0",
     "appium-adb": "12.12.1",
+    "glob": "11.0.0",
+    "js-yaml": "4.1.0",
     "sharp": "^0.34.3"
-  },
-  "optionalDependencies": {
-    "@ffmpeg-installer/ffmpeg": "^1.1.0"
   },
   "devDependencies": {
     "@midscene/playground": "workspace:*",
     "@rslib/core": "^0.18.3",
+    "@types/js-yaml": "4.0.9",
     "@types/node": "^18.0.0",
     "dotenv": "^16.4.5",
-    "typescript": "^5.8.3",
     "tsx": "^4.19.2",
+    "typescript": "^5.8.3",
     "undici": "^6.0.0",
     "vitest": "3.0.5",
     "zod": "^3.25.1"

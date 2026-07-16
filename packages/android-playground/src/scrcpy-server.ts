@@ -1,5 +1,6 @@
 import { exec } from 'node:child_process';
 import { createReadStream } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server as HttpServer } from 'node:http';
 import path from 'node:path';
@@ -22,6 +23,7 @@ import {
   type ScrcpyPreviewPhase,
   buildScrcpyPreviewStatusEvent,
 } from './scrcpy-preview-status';
+import { ScrcpyRecorder } from './scrcpy-recorder';
 import { withTimeout } from './timeout';
 
 export const debugPage = getDebug('android:playground');
@@ -53,6 +55,39 @@ function isAllowedOrigin(origin?: string) {
   }
 }
 
+async function resolveThroughExistingAncestor(
+  candidate: string,
+): Promise<string> {
+  let current = path.resolve(candidate);
+  const missingParts: string[] = [];
+  while (true) {
+    try {
+      return path.join(await realpath(current), ...missingParts);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      missingParts.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+async function assertRecordingPathWithinRoot(
+  allowedRoot: string,
+  candidate: string,
+): Promise<string> {
+  const [resolvedRoot, resolvedCandidate] = await Promise.all([
+    resolveThroughExistingAncestor(allowedRoot),
+    resolveThroughExistingAncestor(candidate),
+  ]);
+  const relative = path.relative(resolvedRoot, resolvedCandidate);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new Error(`Recording output must be under ${resolvedRoot}`);
+  }
+  return path.resolve(candidate);
+}
+
 export interface ScrcpyConnectDeviceRequest {
   deviceId?: string;
   maxSize?: number;
@@ -71,6 +106,15 @@ export interface ScrcpyDeviceListSource {
 
 export interface ScrcpyServerOptions {
   deviceListSource?: ScrcpyDeviceListSource;
+  recordingAllowedRoot?: string;
+  recordingSourceFactory?: (
+    deviceId?: string,
+  ) => Promise<ScrcpyRecordingSource>;
+}
+
+export interface ScrcpyRecordingSource {
+  packets: AsyncIterable<Uint8Array>;
+  close(): Promise<void>;
 }
 
 export function resolveRequestedDeviceId(
@@ -94,9 +138,21 @@ export default class ScrcpyServer {
   private deviceListSource?: ScrcpyDeviceListSource;
   private deviceListSourceUnsubscribe?: () => void;
   lastDeviceList = ''; // use for comparing changes
+  private readonly recorder = new ScrcpyRecorder();
+  private readonly recordingAllowedRoot: string;
+  private readonly recordingSourceFactory?: ScrcpyServerOptions['recordingSourceFactory'];
+  private recordingSource: ScrcpyRecordingSource | null = null;
+  private recordingPump?: Promise<void>;
+  private recordingPumpError?: Error;
 
   constructor(options: ScrcpyServerOptions = {}) {
     this.deviceListSource = options.deviceListSource;
+    this.recordingSourceFactory = options.recordingSourceFactory;
+    this.recordingAllowedRoot = path.resolve(
+      options.recordingAllowedRoot ??
+        process.env.MIDSCENE_JOURNEY_ROOT ??
+        process.cwd(),
+    );
     this.app = express();
     this.httpServer = createServer(this.app);
     this.io = new Server(this.httpServer, {
@@ -117,6 +173,7 @@ export default class ScrcpyServer {
         credentials: true,
       }),
     );
+    this.app.use(express.json({ limit: '1mb' }));
 
     // setup Socket.IO connection handlers
     this.setupSocketHandlers();
@@ -138,6 +195,127 @@ export default class ScrcpyServer {
           .json({ error: error.message || 'Failed to get devices list' });
       }
     });
+
+    this.app.get('/api/recording/status', (_req, res) => {
+      res.json(this.recorder.status);
+    });
+
+    this.app.post('/api/recording/start', async (req, res) => {
+      try {
+        const requestedPath =
+          typeof req.body?.outputPath === 'string' ? req.body.outputPath : '';
+        if (!requestedPath) throw new Error('outputPath is required');
+        const outputPath = await assertRecordingPathWithinRoot(
+          this.recordingAllowedRoot,
+          path.resolve(requestedPath),
+        );
+        if (path.extname(outputPath).toLowerCase() !== '.mp4') {
+          throw new Error('Recording output must use the .mp4 extension');
+        }
+        const deviceId =
+          typeof req.body?.deviceId === 'string' && req.body.deviceId.trim()
+            ? req.body.deviceId.trim()
+            : undefined;
+        await this.startRecording(outputPath, deviceId);
+        res.json({ ok: true, ...this.recorder.status });
+      } catch (error) {
+        res.status(400).json({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+
+    this.app.post('/api/recording/stop', async (_req, res) => {
+      try {
+        res.json({ ok: true, ...(await this.stopRecording()) });
+      } catch (error) {
+        res.status(400).json({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+  }
+
+  private async startRecording(outputPath: string, deviceId?: string) {
+    await this.recorder.start(outputPath);
+    this.recordingPumpError = undefined;
+    try {
+      const source = this.recordingSourceFactory
+        ? await this.recordingSourceFactory(deviceId)
+        : await this.createScrcpyRecordingSource(deviceId);
+      this.recordingSource = source;
+      this.recordingPump = (async () => {
+        try {
+          for await (const packet of source.packets) {
+            this.recorder.write(packet);
+          }
+        } catch (error) {
+          this.recordingPumpError =
+            error instanceof Error ? error : new Error(String(error));
+        }
+      })();
+    } catch (error) {
+      await this.closeRecordingClient();
+      await this.recorder.stop().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async createScrcpyRecordingSource(
+    deviceId?: string,
+  ): Promise<ScrcpyRecordingSource> {
+    const adb = await this.getAdb(deviceId);
+    if (!adb) throw new Error('No Android device is available for recording');
+    const client = await this.startScrcpy(adb, {
+      audio: false,
+      control: false,
+      sendFrameMeta: true,
+    });
+    const videoStream = await withTimeout(
+      Promise.resolve(client.videoStream),
+      SCRCPY_VIDEO_STREAM_TIMEOUT_MS,
+      `Timed out waiting for the recording video stream after ${Math.round(SCRCPY_VIDEO_STREAM_TIMEOUT_MS / 1000)}s`,
+    );
+    if (!videoStream?.stream) {
+      await client.close();
+      throw new Error('scrcpy recording stream is unavailable');
+    }
+    const reader = videoStream.stream.getReader();
+    return {
+      packets: {
+        async *[Symbol.asyncIterator]() {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) return;
+            yield value.data;
+          }
+        },
+      },
+      close: async () => {
+        await client.close();
+      },
+    };
+  }
+
+  private async closeRecordingClient() {
+    const source = this.recordingSource;
+    this.recordingSource = null;
+    if (source) await source.close().catch(() => undefined);
+    await this.recordingPump?.catch(() => undefined);
+    this.recordingPump = undefined;
+  }
+
+  private async stopRecording() {
+    try {
+      const result = await this.recorder.stop();
+      if (this.recordingPumpError) throw this.recordingPumpError;
+      return result;
+    } finally {
+      await this.closeRecordingClient();
+      this.recordingPumpError = undefined;
+    }
   }
 
   // get devices list
@@ -688,10 +866,12 @@ export default class ScrcpyServer {
 
   // launch server
   async launch(port?: number) {
-    this.port = port || this.defaultPort;
+    this.port = port ?? this.defaultPort;
     return new Promise<this>((resolve) => {
       const listenPort = this.port ?? this.defaultPort;
       this.httpServer.listen(listenPort, '0.0.0.0', () => {
+        const address = this.httpServer.address();
+        if (address && typeof address === 'object') this.port = address.port;
         console.log(`Scrcpy server running at: http://0.0.0.0:${this.port}`);
         // start device monitoring
         this.startDeviceMonitoring();
@@ -731,7 +911,17 @@ export default class ScrcpyServer {
   }
 
   // close server
-  close() {
+  async close() {
+    if (this.recorder.active) {
+      await this.stopRecording().catch((error) => {
+        console.error(
+          'failed to finalize scrcpy recording during shutdown:',
+          error,
+        );
+      });
+    } else {
+      await this.closeRecordingClient();
+    }
     // stop device monitoring
     if (this.devicePollInterval) {
       clearInterval(this.devicePollInterval);
@@ -743,7 +933,9 @@ export default class ScrcpyServer {
     }
 
     if (this.httpServer?.listening) {
-      return this.httpServer.close();
+      await new Promise<void>((resolve, reject) => {
+        this.httpServer.close((error) => (error ? reject(error) : resolve()));
+      });
     }
   }
 }

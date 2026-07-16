@@ -11,6 +11,7 @@ import {
   buildConversationConfig,
 } from '../controller/selectors';
 import type { PlaygroundControllerResult } from '../controller/types';
+import { JourneyPanel } from './JourneyPanel';
 import './PlaygroundConversationPanel.less';
 
 const PLAYGROUND_CONVERSATION_SKIN_CLASS = 'playground-conversation-skin';
@@ -21,6 +22,7 @@ export interface PlaygroundConversationPanelProps {
   title?: string;
   branding?: Partial<PlaygroundBranding>;
   playgroundConfig?: Partial<UniversalPlaygroundConfig>;
+  serverUrl?: string;
   header?: ReactNode;
   className?: string;
   /**
@@ -41,6 +43,7 @@ export function PlaygroundConversationPanel({
   title = 'Playground',
   branding,
   playgroundConfig,
+  serverUrl,
   header,
   className,
   playgroundClassName,
@@ -130,18 +133,32 @@ export function PlaygroundConversationPanel({
             />
           </div>
         ) : state.sessionViewState.connected ? (
-          <UniversalPlayground
-            playgroundSDK={state.playgroundSDK}
-            config={mergedConfig}
-            branding={mergedBranding}
-            className={[
-              'playground-container',
-              PLAYGROUND_CONVERSATION_SKIN_CLASS,
-              playgroundClassName,
-            ]
-              .filter(Boolean)
-              .join(' ')}
-          />
+          <>
+            {Array.isArray(state.runtimeInfo?.metadata?.journeyActions) ? (
+              <JourneyPanel
+                playgroundSDK={state.playgroundSDK}
+                serverUrl={serverUrl}
+                defaultEngine={
+                  state.runtimeInfo?.metadata?.journeyEngine === 'midscene' ||
+                  state.runtimeInfo?.metadata?.journeyEngine === 'android-cli'
+                    ? state.runtimeInfo.metadata.journeyEngine
+                    : 'hybrid'
+                }
+              />
+            ) : null}
+            <UniversalPlayground
+              playgroundSDK={state.playgroundSDK}
+              config={mergedConfig}
+              branding={mergedBranding}
+              className={[
+                'playground-container',
+                PLAYGROUND_CONVERSATION_SKIN_CLASS,
+                playgroundClassName,
+              ]
+                .filter(Boolean)
+                .join(' ')}
+            />
+          </>
         ) : notConnectedFallback !== undefined ? (
           <>{notConnectedFallback}</>
         ) : (

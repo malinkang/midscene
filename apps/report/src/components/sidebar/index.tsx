@@ -169,6 +169,29 @@ const Sidebar = (props: SidebarProps = {}): JSX.Element => {
     ) : null;
   };
 
+  const getJourneyEngineTag = (task: ExecutionTaskWithSearchAreaUsage) => {
+    if (!task.subType?.startsWith('Journey ')) return null;
+    const engine = (task.output as { engineUsed?: string } | undefined)
+      ?.engineUsed;
+    if (!engine) return null;
+    const label = engine === 'android-cli' ? 'CLI' : 'AI';
+    return (
+      <Tag
+        title={engine}
+        color={engine === 'android-cli' ? 'green' : 'blue'}
+        style={{
+          marginLeft: 4,
+          marginRight: 0,
+          paddingInline: 4,
+          lineHeight: '16px',
+          flexShrink: 0,
+        }}
+      >
+        {label}
+      </Tag>
+    );
+  };
+
   const getCacheTag = (task: ExecutionTaskWithSearchAreaUsage) => {
     return task.hitBy?.from === 'Cache' ? (
       <Tag
@@ -625,8 +648,12 @@ const Sidebar = (props: SidebarProps = {}): JSX.Element => {
   ) => {
     switch (columnKey) {
       case 'type': {
-        const taskName =
-          task.type === 'Planning' && task.output?.log
+        const journeyInstruction = task.subType?.startsWith('Journey ')
+          ? (task.param as { instruction?: string } | undefined)?.instruction
+          : undefined;
+        const taskName = journeyInstruction
+          ? journeyInstruction
+          : task.type === 'Planning' && task.output?.log
             ? `${typeStr(task)} - ${task.output?.log}`
             : typeStr(task);
         return (
@@ -640,6 +667,7 @@ const Sidebar = (props: SidebarProps = {}): JSX.Element => {
             {getXPathTag(task)}
             {getDeepThinkTag(task)}
             {getObservedTag(task)}
+            {getJourneyEngineTag(task)}
           </div>
         );
       }

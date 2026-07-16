@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 const connectMock = vi.fn();
 const currentDevice = { connect: connectMock };
 const getConnectedDevicesWithDetailsMock = vi.fn();
+const createJourneyPlaygroundActionsMock = vi.fn(
+  (_options: { activeRuns: Map<string, AbortController> }) => [],
+);
 const findAvailablePortMock = vi.fn(async (port: number) => port);
 
 vi.mock('@midscene/android', () => ({
@@ -16,7 +19,14 @@ vi.mock('@midscene/android', () => ({
     device,
   })),
   AndroidDevice: vi.fn().mockImplementation(() => currentDevice),
+  assertResolvedPathWithinRoot: vi.fn(
+    async (_root: string, candidate: string) => candidate,
+  ),
+  createJourneyPlaygroundActions: createJourneyPlaygroundActionsMock,
   getConnectedDevicesWithDetails: getConnectedDevicesWithDetailsMock,
+  loadJourneyConfig: vi.fn(async () => ({
+    reportOutput: `${process.cwd()}/midscene_run/journeys`,
+  })),
 }));
 
 vi.mock('@midscene/shared/node', () => ({
@@ -74,6 +84,17 @@ describe('androidPlaygroundPlatform session manager', () => {
       deviceId: 'SERIAL123',
     });
     expect(connectMock).toHaveBeenCalled();
+    const firstRunRegistry =
+      createJourneyPlaygroundActionsMock.mock.calls[0]![0].activeRuns;
+    const controller = new AbortController();
+    firstRunRegistry.set('journey-1', controller);
+    await created?.executionHooks?.beforeCancel?.('request-1');
+    expect(controller.signal.aborted).toBe(true);
+    await created?.agentFactory?.();
+    expect(createJourneyPlaygroundActionsMock).toHaveBeenCalledTimes(2);
+    expect(
+      createJourneyPlaygroundActionsMock.mock.calls[1]![0].activeRuns,
+    ).toBe(firstRunRegistry);
   });
 
   test('keeps the setup schema usable when adb discovery fails', async () => {

@@ -251,6 +251,10 @@ export default defineConfig(async () => {
             link: '/android-getting-started',
           },
           {
+            text: 'Journey runner',
+            link: '/android-journey',
+          },
+          {
             text: 'API reference (Android)',
             link: '/android-api-reference',
           },
@@ -439,6 +443,10 @@ export default defineConfig(async () => {
           {
             text: '开始使用',
             link: '/zh/android-getting-started',
+          },
+          {
+            text: 'Journey 执行器',
+            link: '/zh/android-journey',
           },
           {
             text: 'API 参考（Android）',

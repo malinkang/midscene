@@ -4,6 +4,9 @@ import { getKeyAliases } from '../key-alias-utils';
 import { CLIError } from './cli-error';
 
 export function parseValue(raw: string): unknown {
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+
   if (raw.startsWith('{') || raw.startsWith('[')) {
     try {
       return JSON.parse(raw);

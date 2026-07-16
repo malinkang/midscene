@@ -30,7 +30,8 @@ export type DerivedTaskStatus =
   | 'warning'
   | 'pending'
   | 'running'
-  | 'cancelled';
+  | 'cancelled'
+  | 'skipped';
 
 /**
  * Derive a single task's semantic status from its raw dump fields. Mirrors the
@@ -64,6 +65,7 @@ export function deriveTaskStatus(task: TaskStatusFields): DerivedTaskStatus {
   if (task.status === 'pending') return 'pending';
   if (task.status === 'running') return 'running';
   if (task.status === 'cancelled') return 'cancelled';
+  if (task.status === 'skipped') return 'skipped';
 
   // finished, no error
   return 'passed';

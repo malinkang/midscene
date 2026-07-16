@@ -135,7 +135,7 @@ describe('ScrcpyServer', () => {
       currentDeviceId: 'device-2',
     });
 
-    server.close();
+    await server.close();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 });

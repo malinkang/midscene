@@ -61,7 +61,7 @@ export interface PlaygroundPlatformSelectorConfig {
 export interface PlaygroundSessionField {
   key: string;
   label: string;
-  type: 'text' | 'number' | 'select';
+  type: 'text' | 'number' | 'select' | 'segmented';
   required?: boolean;
   defaultValue?: string | number | boolean;
   options?: PlaygroundSessionFieldOption[];
@@ -90,6 +90,7 @@ export interface PlaygroundSessionSetup {
 export interface PlaygroundExecutionHooks {
   beforeExecute?: () => void | Promise<void>;
   afterExecute?: () => void | Promise<void>;
+  beforeCancel?: (requestId: string) => void | Promise<void>;
 }
 
 export interface PlaygroundSidecar {

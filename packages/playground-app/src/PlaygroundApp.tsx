@@ -112,6 +112,7 @@ export function PlaygroundApp({
                     appVersion={appVersion}
                     branding={branding}
                     playgroundConfig={playgroundConfig}
+                    serverUrl={serverUrl}
                     title={title}
                   />
                 </div>

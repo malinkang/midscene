@@ -24,3 +24,14 @@
   justify-content: center;
   padding: 24px;
 }
+
+@media (max-width: 720px) {
+  .playground-conversation-body {
+    overflow-y: auto;
+  }
+
+  .playground-conversation-body > .playground-container {
+    flex: 0 0 auto;
+    min-height: 320px;
+  }
+}

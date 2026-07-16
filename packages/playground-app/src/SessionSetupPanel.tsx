@@ -58,6 +58,18 @@ function renderSessionField(
     );
   }
 
+  if (field.type === 'segmented') {
+    return (
+      <Radio.Group className="session-segmented-group" optionType="button">
+        {(field.options ?? []).map((option) => (
+          <Radio.Button key={String(option.value)} value={option.value}>
+            {option.label}
+          </Radio.Button>
+        ))}
+      </Radio.Group>
+    );
+  }
+
   if (field.type === 'select') {
     const platformSelectorFieldKey = getPlatformSelectorFieldKey(sessionSetup);
     const platformOptions = getPlatformSelectorOptions(field, sessionSetup);

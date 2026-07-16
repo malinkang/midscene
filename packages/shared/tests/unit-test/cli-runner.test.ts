@@ -11,6 +11,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 describe('parseValue', () => {
+  it('parses boolean values', () => {
+    expect(parseValue('true')).toBe(true);
+    expect(parseValue('false')).toBe(false);
+  });
+
   it('parses JSON objects', () => {
     expect(parseValue('{"prompt":"the login button"}')).toEqual({
       prompt: 'the login button',

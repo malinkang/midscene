@@ -2890,6 +2890,10 @@ class PlaygroundServer {
             });
           }
 
+          await this._activeConnection.executionHooks?.beforeCancel?.(
+            requestId,
+          );
+
           console.log(`Cancelling task: ${requestId}`);
 
           // Get current execution data before cancelling (dump and reportHTML)

@@ -1,4 +1,33 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PlaygroundServer } from '../../src/server';
+
+function createMockResponse() {
+  return {
+    statusCode: 200,
+    body: undefined as unknown,
+    status(code: number) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload: unknown) {
+      this.body = payload;
+      return this;
+    },
+    send(payload: unknown) {
+      this.body = payload;
+      return this;
+    },
+  };
+}
+
+function getRouteHandler(
+  server: PlaygroundServer,
+  method: 'get' | 'post',
+  route: string,
+) {
+  const calls = (server.app[method] as any).mock.calls as Array<[string, any]>;
+  return calls.find(([registeredRoute]) => registeredRoute === route)?.[1];
+}
 
 /**
  * Bug regression test: After clicking Stop then Run, the system should not
@@ -6,6 +35,86 @@ import { describe, expect, it, vi } from 'vitest';
  * so subsequent executions use a fresh, non-destroyed agent instance.
  */
 describe('PlaygroundServer cancel and recreate agent', () => {
+  it('runs beforeCancel before recreating the agent for an active request', async () => {
+    const lifecycle: string[] = [];
+    let releaseExecution: ((value: { cancelled: boolean }) => void) | undefined;
+    let executionStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      executionStarted = resolve;
+    });
+    const makeAgent = (name: string) => ({
+      interface: {
+        interfaceType: 'android',
+        actionSpace: () => [{ name: 'RunJourney', description: 'run' }],
+      },
+      callActionInActionSpace: vi.fn(async () => {
+        lifecycle.push(`${name}:execute`);
+        executionStarted?.();
+        return new Promise<{ cancelled: boolean }>((resolve) => {
+          releaseExecution = resolve;
+        });
+      }),
+      dumpDataString: vi.fn(() => ''),
+      reportHTMLString: vi.fn(() => ''),
+      writeOutActionDumps: vi.fn(),
+      destroy: vi.fn(async () => {
+        lifecycle.push(`${name}:destroy`);
+      }),
+    });
+    const firstAgent = makeAgent('first');
+    const replacementAgent = makeAgent('replacement');
+    const agentFactory = vi
+      .fn()
+      .mockResolvedValueOnce(firstAgent)
+      .mockResolvedValueOnce(replacementAgent);
+    const beforeCancel = vi.fn(async (requestId: string) => {
+      lifecycle.push(`beforeCancel:${requestId}`);
+      releaseExecution?.({ cancelled: true });
+    });
+    const server = new PlaygroundServer(agentFactory as any);
+    server.setPreparedPlatform({
+      platformId: 'android',
+      title: 'Android',
+      description: 'Android',
+      preview: { kind: 'none' },
+      executionHooks: { beforeCancel },
+    });
+    await server.launch(6126);
+
+    const executeHandler = getRouteHandler(server, 'post', '/execute');
+    const cancelHandler = getRouteHandler(server, 'post', '/cancel/:requestId');
+    const executeResponse = createMockResponse();
+    const executePromise = executeHandler(
+      {
+        body: {
+          type: 'RunJourney',
+          params: {},
+          requestId: 'journey-request-1',
+        },
+      },
+      executeResponse,
+    );
+    await started;
+
+    const cancelResponse = createMockResponse();
+    await cancelHandler(
+      { params: { requestId: 'journey-request-1' } },
+      cancelResponse,
+    );
+    await executePromise;
+
+    expect(cancelResponse.statusCode).toBe(200);
+    expect(cancelResponse.body).toMatchObject({ status: 'cancelled' });
+    expect(beforeCancel).toHaveBeenCalledWith('journey-request-1');
+    expect(lifecycle).toEqual([
+      'first:execute',
+      'beforeCancel:journey-request-1',
+      'first:destroy',
+    ]);
+    expect(agentFactory).toHaveBeenCalledTimes(2);
+    expect(server.agent).toBe(replacementAgent);
+  });
+
   it('should recreate agent after cancel so it is not destroyed', async () => {
     // Simulate the agent lifecycle in PlaygroundServer
     let agentInstance = {

@@ -51,6 +51,7 @@ describe('deriveTaskStatus', () => {
     expect(deriveTaskStatus({ status: 'pending' })).toBe('pending');
     expect(deriveTaskStatus({ status: 'running' })).toBe('running');
     expect(deriveTaskStatus({ status: 'cancelled' })).toBe('cancelled');
+    expect(deriveTaskStatus({ status: 'skipped' })).toBe('skipped');
   });
 });
 
